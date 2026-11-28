@@ -1186,7 +1186,7 @@ class Unison(Daemon):
 # ---------------------------------------------------------------------------
 
 JOB_NAMES = {"full": "Full sync", "scheduled": "Scheduled sync", "compare": "Compare", "count": "Count",
-             "speed": "Speed test"}
+             "speed": "Speed test", "clean": "Clean up backup"}
 
 
 class Jobs:
@@ -1231,6 +1231,11 @@ class Jobs:
             todo = [f for f in wanted if f in s["folders"] and os.path.isdir(source_dir(f))]
             if kind == "speed":
                 todo = []  # tests the connection, not folders
+            elif kind == "clean":
+                # Two-way folders are left alone: there, a file only on the backup is new, not left over
+                todo = [f for f in todo if f not in s["twoway"]]
+                if not todo:
+                    return False, "Nothing to clean up: two-way folders are left alone."
             elif not todo:
                 return False, "Select one or more folders first."
             self.stop_requested = False
@@ -1260,6 +1265,8 @@ class Jobs:
                 ok, message = self._compare(s, folders)
             elif kind == "speed":
                 ok, message = self._speed(s)
+            elif kind == "clean":
+                ok, message = self._clean(s, folders)
             else:
                 ok, message = self._count(s, folders)
         except Exception as err:  # keep the web UI alive whatever happens
@@ -1445,17 +1452,21 @@ class Jobs:
 
     def _compare(self, s, folders):
         lines, total, problems = [], 0, []
+        extra = {}  # folder -> items that are only on the backup (two-way folders not included)
         for index, folder in enumerate(folders, 1):
             if self.stop_requested:
                 break
             self.set(folder=folder, index=index, phase="Comparing",
                      percent=int((index - 1) / len(folders) * 100))
-            cmd = rsync_base(s, folder) + ["--omit-dir-times", "--dry-run", "--itemize-changes"]
-            if s["delete"] or folder in s["twoway"]:  # dry run only: lists files that exist only on the backup
-                cmd.append("--delete")
+            # Dry run only: --delete lists what exists only on the backup, which Clean up removes on
+            # request. Excluded files and folders are left out, on the backup as well.
+            cmd = rsync_base(s, folder) + ["--omit-dir-times", "--dry-run", "--itemize-changes", "--delete"]
             cmd += [source_dir(folder) + "/", f"{SSH_ALIAS}:{remote_dir(s, folder)}/"]
             found = []
             code = self._run_rsync(cmd, found.append)
+            only_on_backup = sum(1 for line in found if line.startswith("*deleting"))
+            if only_on_backup and folder not in s["twoway"]:
+                extra[folder] = only_on_backup
             if code not in (0, 24):
                 if self.stop_requested:
                     break
@@ -1468,7 +1479,7 @@ class Jobs:
         ok = not problems and not self.stop_requested
         update_state(last_compare={
             "time": time.time(), "ok": ok, "differences": total,
-            "problems": problems, "folders": folders, "lines": lines,
+            "problems": problems, "folders": folders, "lines": lines, "extra": extra,
         })
         if problems:
             return False, "Could not compare: " + ", ".join(problems)
@@ -1489,17 +1500,64 @@ class Jobs:
         backup, error = remote_count(s, folders)
         backup = backup or {}
         per_folder = {f: {"main": main.get(f), "backup": backup.get(remote_dir(s, f))} for f in folders}
-        disk_main = next((c.get("disk") for c in main.values() if c and c.get("disk")), None)
-        disk_backup = next((c.get("disk") for c in backup.values() if c and c.get("disk")), None)
         update_state(counts={
             "time": time.time(), "folders": per_folder, "error": error,
-            "disk_main": disk_main, "disk_backup": disk_backup,
+            # Every storage the folders are on: the array and pools can each have their own free space
+            "disks_main": count.distinct_disks(main.values()),
+            "disks_backup": count.distinct_disks(backup.values()),
         })
         self.set(percent=100)
         if error:
             log("task", f"Count: {error}")
             return False, error
         return True, "Counted both servers."
+
+    def _clean(self, s, folders):
+        """Remove from the backup whatever is not on the main server. Nothing is copied, and files
+        and folders that match an exclude are left alone. Two-way folders never get here."""
+        ensure_remote_dirs(s, folders)
+        removed, problems = 0, []
+        for index, folder in enumerate(folders, 1):
+            if self.stop_requested:
+                break
+            self.set(folder=folder, index=index, phase="Removing what is only on the backup",
+                     percent=int((index - 1) / len(folders) * 100))
+            src = source_dir(folder)
+            with os.scandir(src) as entries:
+                empty = next(entries, None) is None
+            if empty:  # a missing disk must not empty the backup
+                log("task", f"{folder} is empty on the main server; nothing was removed from its backup copy.")
+                problems.append(f"{folder} (empty on the main server, skipped)")
+                continue
+            gone = []
+
+            def on_line(line):
+                kind = rsync_file_line(line, lambda _: folder)
+                if kind == "*":
+                    gone.append(line)
+                elif not kind:
+                    log("rsync", line)
+
+            # --existing and --ignore-existing copy nothing; --delete removes the rest, except excluded paths
+            cmd = rsync_base(s, folder) + ["--delete", "--existing", "--ignore-existing",
+                                           OUT_FORMAT.format(""), src + "/", f"{SSH_ALIAS}:{remote_dir(s, folder)}/"]
+            code = self._run_rsync(cmd, on_line)
+            removed += len(gone)
+            if gone:
+                log("task", f"{folder}: removed {len(gone)} item(s) from the backup that are not on the main server.")
+            if code not in (0, 24) and not self.stop_requested:
+                problems.append(f"{folder} (rsync code {code})")
+        self.set(percent=100)
+        # The last count and comparison were from before: say so instead of showing old differences
+        state = load_state()
+        for key in ("counts", "last_compare"):
+            if state.get(key):
+                update_state(**{key: {**state[key], "stale": True}})
+        if self.stop_requested:
+            return False, "Stopped."
+        if problems:
+            return False, f"Removed {removed} item(s). Not done: " + ", ".join(problems)
+        return True, f"Removed {removed} item(s) from the backup that are not on the main server."
 
     def _speed(self, s):
         def remote(command, options=()):  # whichever transport is set
@@ -1819,6 +1877,13 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, {"settings": settings, "message": message})
         elif path in ("/api/jobs/full", "/api/jobs/compare", "/api/jobs/count", "/api/jobs/speed"):
             ok, why = jobs.start(path.rsplit("/", 1)[1])
+            self._send(200 if ok else 409, {"ok": ok, "error": why})
+        elif path == "/api/jobs/clean":
+            wanted = body.get("folders")
+            if wanted is not None and not (isinstance(wanted, list) and all(isinstance(f, str) for f in wanted)):
+                self._send(400, {"error": "folders must be a list of folder names."})
+                return
+            ok, why = jobs.start("clean", wanted)
             self._send(200 if ok else 409, {"ok": ok, "error": why})
         elif path == "/api/jobs/stop":
             jobs.stop()

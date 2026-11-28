@@ -154,6 +154,89 @@ class ExcludeTest(unittest.TestCase):
         self.assertEqual(copied, ["5) Servers/web/html/index.html"])
 
 
+class CleanUpTest(unittest.TestCase):
+    """Clean up and Compare, run with real rsync against a local folder instead of the backup server."""
+
+    def setUp(self):
+        os.makedirs(server.CONFIG_DIR, exist_ok=True)
+        self.root = tempfile.mkdtemp(dir=TMP.name)
+        self.main = os.path.join(self.root, "main")
+        self.backup = os.path.join(self.root, "backup")
+        for d in ("main/Site/html", "main/Site/nginx", "backup/Site/html", "backup/Site/nginx", "backup/Site/old"):
+            os.makedirs(os.path.join(self.root, d))
+        files = {
+            "main/Site/html/index.html": "x", "main/Site/new.txt": "new on main",
+            "backup/Site/html/index.html": "x", "backup/Site/old/gone.txt": "deleted on main",
+            "backup/Site/stray.txt": "only on backup", "backup/Site/nginx/default.conf.sample": "excluded",
+        }
+        for name, text in files.items():
+            with open(os.path.join(self.root, name), "w") as f:
+                f.write(text)
+        self.s, _ = server.validate({"host": "10.0.0.2", "folders": ["Site"], "target": self.backup,
+                                     "excludes": ["Site/nginx/"]}, check_folders=False)
+        self.s["folders"] = ["Site"]
+        self.jobs = server.Jobs()
+        self.jobs.info = {"folder": "", "state": "running", "kind": "clean", "phase": ""}
+        real_run = self.jobs._run_rsync
+
+        def run_locally(cmd, on_line, guard=False):
+            cmd = [c.replace(f"{server.SSH_ALIAS}:", "") for c in cmd if not c.startswith("--timeout")]
+            return real_run(cmd, on_line, guard)
+
+        self.jobs._run_rsync = run_locally
+        self.old = server.source_dir, server.ensure_remote_dirs
+        server.source_dir = lambda folder: os.path.join(self.main, folder)
+        server.ensure_remote_dirs = lambda s, folders: True
+
+    def tearDown(self):
+        server.source_dir, server.ensure_remote_dirs = self.old
+
+    def listing(self):
+        top = os.path.join(self.backup, "Site")
+        return sorted(os.path.relpath(os.path.join(d, f), top) for d, _, files in os.walk(top) for f in files)
+
+    def test_compare_counts_what_is_only_on_the_backup_but_not_excluded_paths(self):
+        ok, _ = self.jobs._compare(self.s, ["Site"])
+        self.assertTrue(ok)
+        compared = server.load_state()["last_compare"]
+        self.assertEqual(compared["extra"], {"Site": 3})  # old/, old/gone.txt and stray.txt; nginx/ is excluded
+        self.assertFalse(any("nginx" in entry["line"] for entry in compared["lines"]))
+
+    def test_clean_up_removes_extra_files_keeps_excluded_ones_and_copies_nothing(self):
+        ok, message = self.jobs._clean(self.s, ["Site"])
+        self.assertTrue(ok, message)
+        self.assertEqual(message, "Removed 3 item(s) from the backup that are not on the main server.")
+        self.assertEqual(self.listing(), ["html/index.html", "nginx/default.conf.sample"])
+
+    def test_an_empty_folder_on_the_main_server_removes_nothing(self):
+        for name in ("html/index.html", "new.txt"):
+            os.remove(os.path.join(self.main, "Site", name))
+        for name in ("html", "nginx"):
+            os.rmdir(os.path.join(self.main, "Site", name))
+        ok, message = self.jobs._clean(self.s, ["Site"])
+        self.assertFalse(ok)
+        self.assertIn("empty on the main server", message)
+        self.assertIn("stray.txt", self.listing())
+
+    def test_two_way_folders_are_never_cleaned_up(self):
+        s, _ = server.validate({"host": "10.0.0.2", "folders": ["Photos"], "twoway": ["Photos"]})
+        old = server.load_settings
+        server.load_settings = lambda: s
+        try:
+            ok, why = server.Jobs().start("clean", ["Photos"])
+        finally:
+            server.load_settings = old
+        self.assertFalse(ok)
+        self.assertIn("two-way", why)
+
+    def test_free_space_is_given_per_storage(self):
+        disks = count.distinct_disks([{"disk": count.disk_usage(TMP.name)},
+                                      {"disk": count.disk_usage(os.path.join(TMP.name, "data"))},
+                                      {"disk": count.disk_usage("/proc")}])
+        self.assertEqual(len(disks), 2)  # the two temp folders share one storage
+        self.assertTrue(all({"total", "free", "where", "id"} <= set(d) for d in disks))
+
+
 class StallTest(unittest.TestCase):
     def test_a_stalled_folder_is_tried_again(self):
         jobs = server.Jobs()

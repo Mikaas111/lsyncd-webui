@@ -34,11 +34,28 @@ def is_excluded(rel, name, is_dir, patterns):
 
 
 def disk_usage(path):
+    """Size and free space of the storage a folder is on, with a name for it and an id to tell
+    storages apart. On Unraid a share can live on the array (/mnt/user) or on a pool such as
+    /mnt/cache, so different folders can be on different storage."""
+    real = os.path.realpath(path)
     try:
-        st = os.statvfs(path)
+        st = os.statvfs(real)
     except OSError:
         return None
-    return {"total": st.f_blocks * st.f_frsize, "free": st.f_bavail * st.f_frsize}
+    parts = real.strip("/").split("/")
+    where = parts[1] if len(parts) > 1 and parts[0] == "mnt" else parts[0]
+    return {"total": st.f_blocks * st.f_frsize, "free": st.f_bavail * st.f_frsize, "where": where,
+            "id": f"{st.f_fsid}:{st.f_blocks}"}
+
+
+def distinct_disks(counts):
+    """One entry per storage among the counted folders."""
+    seen = {}
+    for counted in counts:
+        disk = (counted or {}).get("disk")
+        if disk and disk.get("id", disk.get("where")) not in seen:
+            seen[disk.get("id", disk.get("where"))] = disk
+    return list(seen.values())
 
 
 def count_tree(root, patterns=()):

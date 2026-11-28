@@ -35,6 +35,7 @@ Image: `ghcr.io/mikaas111/lsyncd-webui:latest`
 - **Encryption optional over a VPN.** A VPN already encrypts everything, so SSH encryption can be switched off to spare a slow CPU. The backup still only lets in the main server's key.
 - **Counts on both servers.** Folders, files and total size per folder, on the main server and on the backup, side by side.
 - **Compare.** A dry run that lists every file that differs, without changing anything.
+- **Clean up.** When the backup has files the main server does not have (any more), one click removes them, per folder or for all. Excluded files and folders and two-way folders are left alone.
 - **Nightly full sync.** Catches anything live sync could not see, such as files written straight to a disk.
 - **Host independent.** Everything runs inside the containers. The host only needs Docker.
 
@@ -46,7 +47,7 @@ One image runs in two roles. You run it once on each server.
 2. **Changes are collected and sent.** lsyncd waits a few seconds (the *Delay* setting, 5 by default), then sends only the changed files to the backup with rsync over SSH. A rename becomes a move on the backup, and a deletion becomes a deletion, so the backup stays an exact copy.
 3. **The backup container receives.** It is a small SSH server that only accepts the main server's key and writes into the backup folder you mounted. It does not scan or index anything itself, which keeps the load on the backup server low.
 4. **A nightly full sync is the safety net.** Once a night, rsync compares everything and fixes what live sync could not see, for example files written directly to a disk or changes made while the backup server was offline. A safety check skips any folder that is empty on the main server, so a missing disk cannot wipe the backup.
-5. **You can check at any time.** *Count files* counts folders, files and size on both servers. *Compare* checks every file's name, size and date on both servers and lists anything that differs.
+5. **You can check at any time.** *Count files* counts folders, files and size on both servers, and shows the free space of every storage the folders are on (the array and each pool). *Compare* checks every file's name, size and date on both servers and lists anything that differs. Where the backup has more, *Clean up* removes what is no longer on the main server.
 
 ### Live, scheduled or two-way, per folder
 
@@ -265,6 +266,7 @@ Then click **Apply**. The container picks the new paths up by itself and your se
 | **Test connection** times out | Check the VPN with `ping` from the main server, and that port 2222 is not blocked. |
 | "Different host key than before" | You rebuilt or moved the backup container. If that is expected, click **Forget backup host key**. |
 | A folder is "empty, skipped" | The folder is empty on the main server. The full sync skips it so a missing disk cannot wipe your backup. |
+| The backup has more files than the main server | Usually files removed while live sync could not see it, or with *Mirror deletions* off. Click **Clean up** in the counts table, or the button under the last comparison. It only removes what is not on the main server; excluded paths and two-way folders are left alone, and nothing is removed from a folder that is empty on the main server. |
 | Counts differ but **Compare** finds nothing | A file changed while counting. Click **Count files** again. |
 | Something was not mirrored | Files written directly to `/mnt/cache` or `/mnt/diskX` bypass live sync. The nightly full sync picks them up, or click **Full sync now**. |
 | Watched folders close to the limit | See *Large shares* above. |

@@ -642,6 +642,8 @@ function renderCounts(st) {
   const rows = [];
   const total = { m: { dirs: 0, files: 0, bytes: 0 }, b: { dirs: 0, files: 0, bytes: 0 } };
   let allSame = true;
+  const cleanable = [];
+  const running = st.job && st.job.state === "running";
   for (const [folder, v] of Object.entries(c.folders)) {
     const m = v.main || {}, b = v.backup || null;
     const [tone, label] = countStatus(v.main, b);
@@ -652,24 +654,38 @@ function renderCounts(st) {
     }
     const mode = (st.folders.find(f => f.path === folder) || {}).mode;
     const badge = { twoway: ` <span class="badge tone-busy">two-way</span>`, scheduled: ` <span class="badge tone-muted">scheduled</span>` }[mode] || "";
+    // The backup has more than the main server: offer to remove the rest (never for two-way folders)
+    const more = b && !b.missing && v.main && !v.main.missing && (b.files > v.main.files || b.dirs > v.main.dirs);
+    const clean = more && mode && mode !== "twoway" && !c.stale;
+    if (clean) cleanable.push(folder);
     rows.push(`<tr><td>${esc(folder)}${badge}</td>
       <td class="n">${num(m.dirs)}</td><td class="n">${num(m.files)}</td><td class="n">${bytes(m.bytes)}</td>
       <td class="n">${num(b && b.dirs)}</td><td class="n">${num(b && b.files)}</td><td class="n">${bytes(b && b.bytes)}</td>
-      <td><span class="badge tone-${tone}">${esc(label)}</span></td></tr>`);
+      <td><span class="badge tone-${tone}">${esc(label)}</span></td>
+      <td>${clean ? `<button class="btn" data-clean="${esc(folder)}"${running ? " disabled" : ""}>Clean up</button>` : ""}</td></tr>`);
   }
   if (rows.length > 1) {
     rows.push(`<tr><td><b>Total</b></td>
       <td class="n"><b>${num(total.m.dirs)}</b></td><td class="n"><b>${num(total.m.files)}</b></td><td class="n"><b>${bytes(total.m.bytes)}</b></td>
       <td class="n"><b>${num(total.b.dirs)}</b></td><td class="n"><b>${num(total.b.files)}</b></td><td class="n"><b>${bytes(total.b.bytes)}</b></td>
-      <td><span class="badge tone-${allSame ? "good" : "warn"}">${allSame ? "Identical" : "Differs"}</span></td></tr>`);
+      <td><span class="badge tone-${allSame ? "good" : "warn"}">${allSame ? "Identical" : "Differs"}</span></td>
+      <td>${cleanable.length > 1 ? `<button class="btn" data-clean="${esc(JSON.stringify(cleanable))}"${running ? " disabled" : ""}>Clean up all</button>` : ""}</td></tr>`);
   }
   box.innerHTML = `<table>
-    <tr><th></th><th class="group" colspan="3">Main server</th><th class="group" colspan="3">Backup server</th><th></th></tr>
-    <tr><th>Folder</th><th class="n">Folders</th><th class="n">Files</th><th class="n">Size</th><th class="n">Folders</th><th class="n">Files</th><th class="n">Size</th><th>Status</th></tr>
+    <tr><th></th><th class="group" colspan="3">Main server</th><th class="group" colspan="3">Backup server</th><th></th><th></th></tr>
+    <tr><th>Folder</th><th class="n">Folders</th><th class="n">Files</th><th class="n">Size</th><th class="n">Folders</th><th class="n">Files</th><th class="n">Size</th><th>Status</th><th></th></tr>
     ${rows.join("")}</table>`;
-  const f = [`Counted ${stamp(c.time)}`];
-  if (c.disk_main) f.push(`free on main: ${bytes(c.disk_main.free)} of ${bytes(c.disk_main.total)}`);
-  if (c.disk_backup) f.push(`free on backup: ${bytes(c.disk_backup.free)} of ${bytes(c.disk_backup.total)}`);
+  const f = [`Counted ${stamp(c.time)}` + (c.stale ? ", before the last clean-up: count again to check" : "")];
+  // One entry per storage (array, pools); with more than one, each says which it is
+  const free = (label, disks) => {
+    disks = (disks || []).filter(Boolean);
+    if (!disks.length) return;
+    const names = { user: "user shares", user0: "array", backup: "backup share" };
+    const one = d => `${bytes(d.free)} of ${bytes(d.total)}` + (disks.length > 1 ? ` (${esc(names[d.where] || d.where)})` : "");
+    f.push(`free on ${label}: ${disks.map(one).join(", ")}`);
+  };
+  free("main", c.disks_main || [c.disk_main]);
+  free("backup", c.disks_backup || [c.disk_backup]);
   if (c.error) f.push(`<span style="color:var(--bad)">${esc(c.error)}</span>`);
   foot.innerHTML = f.join(" · ");
 }
@@ -685,14 +701,21 @@ function diffKind(line) {
 function renderCompare(st) {
   const c = st.last_compare, box = $("#compare");
   if (!c) { box.innerHTML = `<span class="muted small">Not compared yet. Click <b>Compare</b>.</span>`; return; }
-  const key = c.time + ":" + c.differences;
+  const running = st.job && st.job.state === "running";
+  const key = c.time + ":" + c.differences + ":" + !!c.stale + ":" + running;
   if (box.dataset.key === key) return;
   box.dataset.key = key;
   let html;
   if (c.problems && c.problems.length) html = `<span class="badge tone-bad">Could not compare</span> ${esc(c.problems.join(", "))}`;
   else if (c.differences === 0) html = `<span class="badge tone-good">Identical</span> No differences in ${num(c.folders.length)} folder(s).`;
   else html = `<span class="badge tone-warn">${num(c.differences)} difference(s)</span> A full sync fixes these.`;
-  html += ` <span class="muted small">${stamp(c.time)}</span>`;
+  html += ` <span class="muted small">${stamp(c.time)}${c.stale ? ", before the last clean-up: compare again to check" : ""}</span>`;
+  const extra = c.extra || {};
+  const extraTotal = Object.values(extra).reduce((a, n) => a + n, 0);
+  if (extraTotal && !c.stale) {
+    html += `<div class="row" style="margin-top:12px"><button class="btn" data-clean="${esc(JSON.stringify(Object.keys(extra)))}"${running ? " disabled" : ""}>Remove ${num(extraTotal)} item(s) only on the backup</button>
+      <span class="small muted">Not on the main server (any more). Excluded files and folders, and two-way folders, are left alone.</span></div>`;
+  }
   if (c.differences) html += `<details id="diff-details"><summary>Show differences</summary><div class="diffs" id="diff-list">Loading…</div></details>`;
   box.innerHTML = html;
   const details = $("#diff-details");
@@ -709,6 +732,19 @@ async function loadDiffs() {
   const more = data.differences > lines.length ? `<p class="small muted">Showing the first ${num(lines.length)} of ${num(data.differences)}.</p>` : "";
   $("#diff-list").innerHTML = `<table>${rows.join("")}</table>${more}`;
 }
+
+document.addEventListener("click", async event => {
+  const button = event.target.closest("[data-clean]");
+  if (!button || button.disabled) return;
+  const value = button.dataset.clean;
+  const folders = value.startsWith("[") ? JSON.parse(value) : [value];
+  const which = folders.length === 1 ? `"${folders[0]}"` : `${folders.length} folders (${folders.join(", ")})`;
+  const question = `Remove from the backup server everything in ${which} that is not on the main server?\n\n` +
+    "Files and folders that match an exclude are left alone, and nothing is copied. " +
+    "This cannot be undone, except from the backup server's own snapshots.";
+  if (!confirm(question)) return;
+  try { await post("/api/jobs/clean", { folders }); refresh(); } catch (e) { toast(e.message, true); }
+});
 
 $$("[data-job]").forEach(b => b.addEventListener("click", async () => {
   try { await post("/api/jobs/" + b.dataset.job); refresh(); } catch (e) { toast(e.message, true); }
