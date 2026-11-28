@@ -104,6 +104,56 @@ class LsyncdConfigTest(unittest.TestCase):
         self.assertEqual(conf.count("{"), conf.count("}"))
 
 
+class ExcludeTest(unittest.TestCase):
+    def test_full_paths_apply_to_their_folder_only(self):
+        # The excludes exactly as a user typed them: paths as they look on the backup server
+        s, _ = server.validate({
+            "host": "10.0.0.2", "folders": ["Documents", "Photos"], "target": "/backup",
+            "excludes": [
+                "/backup/Documents/5) Servers/*/.editorconfig",
+                "/backup/Documents/5) Servers/*/nginx/*",
+                "/mnt/user/Photos/cache/",
+                "Photos/2024/raw/",
+                "*.tmp",
+                "/Downloads/",
+            ],
+        })
+        self.assertEqual(server.folder_excludes(s, "Documents"),
+                         ["/5) Servers/*/.editorconfig", "/5) Servers/*/nginx/*", "*.tmp", "/Downloads/"])
+        self.assertEqual(server.folder_excludes(s, "Photos"), ["/cache/", "/2024/raw/", "*.tmp", "/Downloads/"])
+        conf = server.build_lsyncd_conf(s, ["Documents", "Photos"])
+        documents, photos = conf.split("sync {")[1:]
+        self.assertIn("nginx", documents)
+        self.assertNotIn("nginx", photos)
+        cmd = server.rsync_base(s, "Photos")
+        self.assertIn("/2024/raw/", cmd)
+        self.assertNotIn("/5) Servers/*/nginx/*", cmd)
+
+    def test_the_deepest_selected_folder_wins(self):
+        s, _ = server.validate({"folders": ["Documents", "Documents/2024"],
+                                "excludes": ["Documents/2024/drafts/"]}, check_folders=False)
+        # validate keeps only the outer folder when both are selected; test the matching itself
+        s["folders"] = ["Documents", "Documents/2024"]
+        self.assertEqual(server.locate_pattern(s, "Documents/2024/drafts/"), ("Documents/2024", "drafts/"))
+        self.assertIsNone(server.locate_pattern(s, "Documents/"))  # the folder itself: a pattern as written
+
+    def test_rsync_skips_what_the_full_path_names(self):
+        with tempfile.TemporaryDirectory() as root:
+            for d in ("src/5) Servers/web/nginx/site-confs", "src/5) Servers/web/html", "dst"):
+                os.makedirs(os.path.join(root, d))
+            for f in ("5) Servers/web/nginx/site-confs/default.conf.sample", "5) Servers/web/html/index.html"):
+                with open(os.path.join(root, "src", f), "w") as fh:
+                    fh.write("x")
+            s, _ = server.validate({"folders": ["Mika"], "target": "/backup",
+                                    "excludes": ["/backup/Mika/5) Servers/*/nginx/*"]}, check_folders=False)
+            s["folders"] = ["Mika"]
+            cmd = [c for c in server.rsync_base(s, "Mika") if not c.startswith("--timeout")]
+            subprocess.run(cmd + [os.path.join(root, "src") + "/", os.path.join(root, "dst") + "/"], check=True)
+            copied = sorted(os.path.relpath(os.path.join(d, f), os.path.join(root, "dst"))
+                            for d, _, files in os.walk(os.path.join(root, "dst")) for f in files)
+        self.assertEqual(copied, ["5) Servers/web/html/index.html"])
+
+
 class StallTest(unittest.TestCase):
     def test_a_stalled_folder_is_tried_again(self):
         jobs = server.Jobs()
@@ -191,8 +241,8 @@ class BackupLoadTest(unittest.TestCase):
     def test_whole_files_can_be_switched_off(self):
         on, _ = server.validate({"host": "10.0.0.2", "folders": ["Photos"], "twoway": ["Photos"]})
         off, _ = server.validate({"host": "10.0.0.2", "folders": ["Photos"], "twoway": ["Photos"], "whole_file": False})
-        self.assertIn("--whole-file", server.rsync_base(on))
-        self.assertNotIn("--whole-file", server.rsync_base(off))
+        self.assertIn("--whole-file", server.rsync_base(on, "Photos"))
+        self.assertNotIn("--whole-file", server.rsync_base(off, "Photos"))
         self.assertNotIn("--whole-file", server.build_lsyncd_conf(off, ["Photos"]))
         self.assertNotIn("-rsync=false", server.build_unison_cmd(off, ["Photos"]))
 
@@ -370,6 +420,7 @@ class TwoWayTest(unittest.TestCase):
         for flag in ("-batch", "-copyonconflict", "-times", "-numericids"):
             self.assertIn(flag, cmd)
         self.assertEqual(cmd[cmd.index("-repeat") + 1], "watch+86400")
+        self.assertIn("-ignorelocks", cmd)  # locks left by an interrupted run must not stop it
         self.assertEqual(cmd[cmd.index("-maxthreads") + 1], "1")
         self.assertIn("-rsync=false", cmd)
         self.assertNotIn("false", cmd)  # never a loose argument, Unison would take it for a root

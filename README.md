@@ -27,7 +27,7 @@ Image: `ghcr.io/mikaas111/lsyncd-webui:latest`
 - **Exact copy.** Deletions and renames are mirrored too. You can switch that off.
 - **Two-way folders.** For folders you choose, changes made on the backup server are copied back to the main server too.
 - **Pick folders in the browser.** Tick shares or subfolders in a folder tree. Shares that are shortcuts to a pool, such as `appdata`, work too.
-- **Excludes.** Skip files like `*.tmp` or whole folders like `cache/`.
+- **Excludes.** Skip files like `*.tmp` or whole folders like `cache/`. Paste a full path such as `/mnt/user/Mika/5) Servers/*/nginx/` or `/backup/Mika/…` to skip something in one folder only.
 - **Progress.** See how far a full sync is: items compared, data sent, speed and time left.
 - **Scheduled folders.** Folders that change all the time, such as appdata, can be copied every few hours instead of live, so they do not keep sending in between.
 - **Live transfer view.** The current speed and the last file that was copied in full, updated every 2 seconds.
@@ -165,7 +165,7 @@ Counting and comparing go through every file on both servers, so they only run w
 | --- | --- |
 | **Overview** | Current transfer speed and the last file copied, live sync status, two-way sync status, the queue of changes waiting to be sent, progress of the running task, counts on both servers and the last comparison. |
 | **Folders** | Folder tree of the main server. Tick what to sync, choose Live, Scheduled or Two-way per folder, and see where each folder goes on the backup. |
-| **Excludes** | Patterns for files and folders to skip, one per line. |
+| **Excludes** | Patterns for files and folders to skip, one per line. A pattern without a folder (`*.tmp`, `cache/`) applies to every selected folder; a full path (`/mnt/user/…`, `/backup/…` or `Mika/…`) only to the folder it lies in. |
 | **Settings** | Backup server address, delay, deletion mirroring, compression, bandwidth limit, nightly sync time, the SSH key and the speed test. |
 | **Log** | Everything lsyncd, rsync and the app report. |
 
@@ -277,7 +277,7 @@ Then click **Apply**. The container picks the new paths up by itself and your se
 | Saving a two-way folder says the container cannot write to it | Add the `/mnt-rw` path, see *Updating*. |
 | A share shows no contents, or is marked *shortcut, target not reachable* | Add the `/mnt` path, see *Updating*. |
 | A file named like `report (conflict on …)` appears | That file changed on both servers. The newest version kept the normal name; this is the other version. Delete it once you have checked it. |
-| **Two-way sync is not running** | Open **Log** and look at the lines marked `[unison]`. |
+| **Two-way sync is not running** | Open **Log** and look at the lines marked `[unison]`. Locks left behind by an interrupted run ("the archives are locked") are ignored, since the container runs the only Unison for its archives. |
 
 ## Environment variables
 

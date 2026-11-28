@@ -468,7 +468,42 @@ def ensure_remote_dirs(s, folders):
     return True
 
 
-def rsync_base(s):
+def locate_pattern(s, pattern):
+    """(folder, rest) when an exclude names a path inside one of the selected folders, else None.
+
+    People paste full paths, as they see them on the main server or on the backup:
+    "/mnt/user/Mika/5) Servers/*/nginx/", "/backup/Mika/...", or "Mika/5) Servers/...".
+    rsync matches excludes inside each selected folder, so such a path matches nothing as written.
+    """
+    path = pattern.strip()
+    for prefix in (s["target"].rstrip("/") + "/", DATA_DIR.rstrip("/") + "/", "/mnt/user/"):
+        if path.startswith(prefix):
+            path = path[len(prefix):]
+            break
+    path = path.lstrip("/")
+    for folder in sorted(s["folders"], key=len, reverse=True):  # the deepest selected folder wins
+        if path.startswith(folder + "/") and path[len(folder) + 1:]:
+            return folder, path[len(folder) + 1:]
+    return None
+
+
+def folder_excludes(s, folder):
+    """The excludes for one selected folder, as rsync wants them: relative to that folder.
+
+    A pattern that names a path inside a selected folder applies to that folder only, anchored
+    at its top. Every other pattern, such as "*.tmp" or "cache/", applies to every folder as written.
+    """
+    out = []
+    for pattern in s["excludes"]:
+        located = locate_pattern(s, pattern)
+        if located is None:
+            out.append(pattern)
+        elif located[0] == folder:
+            out.append("/" + located[1])
+    return out
+
+
+def rsync_base(s, folder):
     cmd = ["rsync", "-a", f"--timeout={RSYNC_TIMEOUT}"]
     if s["whole_file"]:
         cmd.append("--whole-file")  # the backup does not read the old version to work out a difference
@@ -476,15 +511,26 @@ def rsync_base(s):
         cmd.append("--compress")
     if s["bwlimit"]:
         cmd.append(f"--bwlimit={s['bwlimit']}")
-    for pattern in s["excludes"]:
+    for pattern in folder_excludes(s, folder):
         cmd += ["--exclude", pattern]
     return cmd
 
 
 def remote_count(s, folders):
-    """Count on the backup server. Returns ({path: counts}, error)."""
-    paths = [remote_dir(s, f) for f in folders]
-    args = [f"--exclude={shlex.quote(e)}" for e in s["excludes"]] + ["--"] + [shlex.quote(p) for p in paths]
+    """Count on the backup server, one folder at a time (each has its own excludes).
+    Returns ({path: counts}, error)."""
+    counts = {}
+    for folder in folders:
+        found, error = remote_count_folder(s, folder)
+        if error:
+            return counts or None, error
+        counts.update(found)
+    return counts, None
+
+
+def remote_count_folder(s, folder):
+    paths = [remote_dir(s, folder)]
+    args = [f"--exclude={shlex.quote(e)}" for e in folder_excludes(s, folder)] + ["--"] + [shlex.quote(p) for p in paths]
     try:
         result = ssh(f"python3 {shlex.quote(REMOTE_COUNT)} " + " ".join(args), timeout=6 * 3600)
     except subprocess.TimeoutExpired:
@@ -555,7 +601,7 @@ def build_lsyncd_conf(s, folders):
             f"    delay = {s['delay']},",
             f"    delete = {'true' if s['delete'] else 'false'},",
             "    init = false,",
-            "    exclude = { " + ", ".join(lua(e) for e in s["excludes"]) + " },",
+            "    exclude = { " + ", ".join(lua(e) for e in folder_excludes(s, folder)) + " },",
             # lsyncd runs ssh itself for moves and deletes, by absolute path, so point it at the wrapper
             f"    ssh = {{ binary = {lua(SSH_WRAPPER)} }},",
             "    rsync = {",
@@ -598,18 +644,21 @@ def child_count(parent_pid, name):
     return total
 
 
-def unison_ignores(excludes, folders):
-    """Translate rsync-style excludes into Unison ignore patterns."""
+def unison_ignores(s, folders):
+    """Translate each folder's rsync-style excludes into Unison ignore patterns."""
     out = []
-    for raw in excludes:
-        pattern = raw.strip().rstrip("/")
-        if not pattern or pattern.startswith("#"):
-            continue
-        if "/" in pattern:
-            # Anchored to the selected folder; Unison paths start at the root, which holds the folders
-            out += [f"Path {folder}/{pattern.lstrip('/')}" for folder in folders]
-        else:
-            out.append(f"Name {pattern}")
+    for folder in folders:
+        for raw in folder_excludes(s, folder):
+            pattern = raw.strip().rstrip("/")
+            if not pattern or pattern.startswith("#"):
+                continue
+            if "/" in pattern:
+                # Anchored to the selected folder; Unison paths start at the root, which holds the folders
+                ignore = f"Path {folder}/{pattern.lstrip('/')}"
+            else:
+                ignore = f"Name {pattern}"
+            if ignore not in out:
+                out.append(ignore)
     return out
 
 
@@ -627,6 +676,9 @@ def build_unison_cmd(s, folders):
         # One file at a time (the default is 20 or more), so the backup's disks write in one go
         "-maxthreads", "1",
         "-prefer", "newer", "-copyonconflict",
+        # A run that was interrupted (a container restart) leaves its locks behind, and Unison then
+        # refuses to start. This container runs the only Unison for these archives, so they are stale.
+        "-ignorelocks",
         "-times", "-owner", "-group", "-numericids",
         "-log=false",
         "-sshcmd", SSH_WRAPPER,
@@ -634,7 +686,7 @@ def build_unison_cmd(s, folders):
     ]
     if s["whole_file"]:
         cmd.append("-rsync=false")  # a yes/no option: "-rsync false" would make "false" a third root
-    for pattern in unison_ignores(s["excludes"], folders):
+    for pattern in unison_ignores(s, folders):
         cmd += ["-ignore", pattern]
     return cmd
 
@@ -1352,7 +1404,7 @@ class Jobs:
             # name2 reports every item compared, so the progress keeps moving. The folder is listed bit by
             # bit (rsync's default), never in full up front: a list of millions of items costs the backup
             # server minutes of CPU and lots of memory before anything moves.
-            cmd = rsync_base(s) + ["--info=progress2,name2", OUT_FORMAT.format("")]
+            cmd = rsync_base(s, folder) + ["--info=progress2,name2", OUT_FORMAT.format("")]
             if s["delete"]:
                 cmd.append("--delete")
             cmd += [src + "/", f"{SSH_ALIAS}:{remote_dir(s, folder)}/"]
@@ -1398,7 +1450,7 @@ class Jobs:
                 break
             self.set(folder=folder, index=index, phase="Comparing",
                      percent=int((index - 1) / len(folders) * 100))
-            cmd = rsync_base(s) + ["--omit-dir-times", "--dry-run", "--itemize-changes"]
+            cmd = rsync_base(s, folder) + ["--omit-dir-times", "--dry-run", "--itemize-changes"]
             if s["delete"] or folder in s["twoway"]:  # dry run only: lists files that exist only on the backup
                 cmd.append("--delete")
             cmd += [source_dir(folder) + "/", f"{SSH_ALIAS}:{remote_dir(s, folder)}/"]
@@ -1432,7 +1484,7 @@ class Jobs:
                 return False, "Stopped."
             self.set(phase="Counting on the main server", folder=folder, index=index,
                      percent=int((index - 1) / len(folders) * 50))
-            main[folder] = count.count_tree(source_dir(folder), s["excludes"])
+            main[folder] = count.count_tree(source_dir(folder), folder_excludes(s, folder))
         self.set(phase="Counting on the backup server", folder="", percent=50)
         backup, error = remote_count(s, folders)
         backup = backup or {}

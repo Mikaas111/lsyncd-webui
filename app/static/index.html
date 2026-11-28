@@ -286,7 +286,7 @@ details summary:hover { color: var(--text); }
         <h2>Excludes</h2>
         <div class="row"><span class="unsaved" id="excludes-dirty" hidden>Unsaved changes</span><button class="btn primary" id="save-excludes">Save</button></div>
       </div>
-      <p class="lead">Files and folders matching these patterns are never sent. One pattern per line.</p>
+      <p class="lead">Files and folders matching these patterns are never sent. One pattern per line. You can paste a full path as you see it on the main server (<code>/mnt/user/…</code>) or on the backup (<code>/backup/…</code>): it then only applies inside that selected folder.</p>
       <textarea id="excludes" rows="10" spellcheck="false"></textarea>
       <div class="small muted" style="margin-top:10px">Common patterns, click to add:</div>
       <div class="chips" id="chips"></div>
@@ -297,6 +297,7 @@ details summary:hover { color: var(--text); }
           <tr><td><code>cache/</code></td><td>Every folder named cache, with everything in it</td></tr>
           <tr><td><code>/Downloads/</code></td><td>Only the Downloads folder directly inside a selected folder</td></tr>
           <tr><td><code>Projects/*/build/</code></td><td>A build folder one level below Projects</td></tr>
+          <tr><td><code>/mnt/user/Mika/5) Servers/*/nginx/</code></td><td>Only in the selected folder Mika: the nginx folder of every folder in <i>5) Servers</i>. The same as <code>/backup/Mika/…</code> or <code>Mika/…</code></td></tr>
         </table>
       </div>
       <p class="small muted">Files that were already on the backup before you excluded them stay there. Run a full sync after changing excludes.</p>
