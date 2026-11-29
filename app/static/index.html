@@ -227,6 +227,10 @@ details summary:hover { color: var(--text); }
         <div class="tile"><div class="k">Two-way folders</div><div class="v" id="u-folders">–</div><div class="s" id="u-folders-s"></div></div>
         <div class="tile"><div class="k">Last sync</div><div class="v" id="u-last">–</div><div class="s" id="u-last-s"></div></div>
       </div>
+      <div id="u-progress" hidden>
+        <div class="bar"><div id="u-bar"></div></div>
+        <div class="small muted" id="u-progress-s"></div>
+      </div>
     </div>
 
     <div class="card">
@@ -234,8 +238,7 @@ details summary:hover { color: var(--text); }
         <h2 id="job-title">Tasks</h2>
         <div class="row">
           <button class="btn" data-job="full">Full sync now</button>
-          <button class="btn" data-job="count">Count files</button>
-          <button class="btn" data-job="compare">Compare</button>
+          <button class="btn" data-job="check" title="Compare every file on both servers, then count them">Check</button>
           <button class="btn danger" id="job-stop" hidden>Stop</button>
         </div>
       </div>
@@ -245,14 +248,14 @@ details summary:hover { color: var(--text); }
 
     <div class="card">
       <h2>Main server vs backup</h2>
-      <p class="lead">Folders and files on both servers, counted with the same excludes, when you click <b>Count files</b>. Counting goes through every file on both servers, so it does not run on its own.</p>
+      <p class="lead">Folders and files on both servers, counted with the same excludes. Counted by <b>Check</b>, which also runs after every full sync.</p>
       <div class="table-wrap" id="counts">–</div>
       <div id="counts-foot" class="small muted" style="margin-top:10px"></div>
     </div>
 
     <div class="card">
       <h2>Last comparison</h2>
-      <p class="lead">Compare checks every file's name, size and date on both servers without changing anything.</p>
+      <p class="lead"><b>Check</b> compares every file's name, size and date on both servers without changing anything. It also runs after every full sync.</p>
       <div id="compare">Not compared yet.</div>
     </div>
   </section>
@@ -334,6 +337,7 @@ details summary:hover { color: var(--text); }
           <label class="check"><input type="checkbox" name="compress"><span>Compress during transfer<small>Saves bandwidth, costs CPU on both servers.</small></span></label>
           <label class="check"><input type="checkbox" name="whole_file"><span>Send changed files whole<small>Less work for a slow backup server: it does not read the old version of a file to work out what changed. A big file that changes a little uses more bandwidth.</small></span></label>
           <label class="field"><span>Bandwidth limit (KB/s)</span><input type="number" name="bwlimit" min="0"><small>0 means no limit.</small></label>
+          <label class="field"><span>Transfers at once</span><input type="number" name="parallel" min="1" max="16"><small>How many transfers the backup server receives at the same time, for live sync and two-way folders. More is faster with many small files, if the backup's disks keep up. 1 for a slow backup server, 4 by default.</small></label>
           <label class="field"><span>Nightly full sync</span><input type="time" name="nightly"><small>Compares everything once a day and fixes what live sync missed. Leave empty to turn off.</small></label>
         </div>
       </div>
@@ -472,13 +476,23 @@ function renderOverview(st) {
   const u = st.unison;
   $("#twoway-card").hidden = !u.folders.length;
   if (u.folders.length) {
-    $("#u-state").textContent = u.running ? (u.paused ? "Paused" : "Running") : "Stopped";
-    $("#u-state-s").textContent = u.paused ? "while a task runs, so the backup server does one thing at a time"
+    $("#u-state").textContent = u.running ? (u.paused ? "Paused" : u.progress ? "Copying" : "Running") : "Stopped";
+    $("#u-state-s").textContent = u.paused ? "while a sync writes to the backup, so its disks do one job at a time"
       : u.running ? "since " + stamp(u.since) : (u.last_error || "");
     $("#u-folders").textContent = num(u.folders.length);
     $("#u-folders-s").textContent = u.folders.join(", ");
     $("#u-last").textContent = ago(u.last_activity);
     $("#u-last-s").textContent = u.last_result || "";
+    // While Unison copies: its own progress line, read from its output
+    const p = u.running ? u.progress : null;
+    $("#u-progress").hidden = !p;
+    if (p) {
+      $("#u-bar").style.width = Math.max(2, p.percent) + "%";
+      const bits = [`${p.percent}%`, `${num(p.done_items)} of ${num(p.items)} items`, `${esc(p.done)} of ${esc(p.total)}`];
+      if (p.speed) bits.push(esc(p.speed));
+      if (p.eta && !p.eta.startsWith("--")) bits.push(`${esc(p.eta)} left`);
+      $("#u-progress-s").innerHTML = (u.paused ? "Paused · " : "Copying · ") + bits.join(" · ");
+    }
   }
   $("#t-queue").textContent = l.running ? num(l.queue ?? 0) : "–";
   $("#t-queue-s").textContent = l.busy ? "sending now" : (l.running ? "new, changed, moved or deleted items" : "");
@@ -635,7 +649,7 @@ function renderCounts(st) {
   const c = st.counts;
   const box = $("#counts"), foot = $("#counts-foot");
   if (!c || !c.folders || !Object.keys(c.folders).length) {
-    box.innerHTML = `<span class="muted small">Not counted yet. Click <b>Count files</b>.</span>`;
+    box.innerHTML = `<span class="muted small">Not counted yet. Click <b>Check</b>.</span>`;
     foot.textContent = "";
     return;
   }
@@ -675,7 +689,7 @@ function renderCounts(st) {
     <tr><th></th><th class="group" colspan="3">Main server</th><th class="group" colspan="3">Backup server</th><th></th><th></th></tr>
     <tr><th>Folder</th><th class="n">Folders</th><th class="n">Files</th><th class="n">Size</th><th class="n">Folders</th><th class="n">Files</th><th class="n">Size</th><th>Status</th><th></th></tr>
     ${rows.join("")}</table>`;
-  const f = [`Counted ${stamp(c.time)}` + (c.stale ? ", before the last clean-up: count again to check" : "")];
+  const f = [`Counted ${stamp(c.time)}` + (c.stale ? ", before the last clean-up: click Check to see the result" : "")];
   // One entry per storage (array, pools); with more than one, each says which it is
   const free = (label, disks) => {
     disks = (disks || []).filter(Boolean);
@@ -700,7 +714,7 @@ function diffKind(line) {
 
 function renderCompare(st) {
   const c = st.last_compare, box = $("#compare");
-  if (!c) { box.innerHTML = `<span class="muted small">Not compared yet. Click <b>Compare</b>.</span>`; return; }
+  if (!c) { box.innerHTML = `<span class="muted small">Not compared yet. Click <b>Check</b>.</span>`; return; }
   const running = st.job && st.job.state === "running";
   const key = c.time + ":" + c.differences + ":" + !!c.stale + ":" + running;
   if (box.dataset.key === key) return;
@@ -709,7 +723,7 @@ function renderCompare(st) {
   if (c.problems && c.problems.length) html = `<span class="badge tone-bad">Could not compare</span> ${esc(c.problems.join(", "))}`;
   else if (c.differences === 0) html = `<span class="badge tone-good">Identical</span> No differences in ${num(c.folders.length)} folder(s).`;
   else html = `<span class="badge tone-warn">${num(c.differences)} difference(s)</span> A full sync fixes these.`;
-  html += ` <span class="muted small">${stamp(c.time)}${c.stale ? ", before the last clean-up: compare again to check" : ""}</span>`;
+  html += ` <span class="muted small">${stamp(c.time)}${c.stale ? ", before the last clean-up: click Check to see the result" : ""}</span>`;
   const extra = c.extra || {};
   const extraTotal = Object.values(extra).reduce((a, n) => a + n, 0);
   if (extraTotal && !c.stale) {

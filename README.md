@@ -28,13 +28,12 @@ Image: `ghcr.io/mikaas111/lsyncd-webui:latest`
 - **Two-way folders.** For folders you choose, changes made on the backup server are copied back to the main server too.
 - **Pick folders in the browser.** Tick shares or subfolders in a folder tree. Shares that are shortcuts to a pool, such as `appdata`, work too.
 - **Excludes.** Skip files like `*.tmp` or whole folders like `cache/`. Paste a full path such as `/mnt/user/Mika/5) Servers/*/nginx/` or `/backup/Mika/…` to skip something in one folder only.
-- **Progress.** See how far a full sync is: items compared, data sent, speed and time left.
+- **Progress.** See how far a full sync is: items compared, data sent, speed and time left. Two-way folders show Unison's own progress, speed and time left while it copies.
 - **Scheduled folders.** Folders that change all the time, such as appdata, can be copied every few hours instead of live, so they do not keep sending in between.
 - **Live transfer view.** The current speed and the last file that was copied in full, updated every 2 seconds.
 - **Speed test.** Finds what limits the sync speed (the network, SSH encryption or the backup's disks) and switches to the fastest encryption.
 - **Encryption optional over a VPN.** A VPN already encrypts everything, so SSH encryption can be switched off to spare a slow CPU. The backup still only lets in the main server's key.
-- **Counts on both servers.** Folders, files and total size per folder, on the main server and on the backup, side by side.
-- **Compare.** A dry run that lists every file that differs, without changing anything.
+- **Check.** One click compares every file on both servers (a dry run that lists what differs, without changing anything), then counts folders, files and total size per folder on both servers, side by side. Every full sync ends with a Check.
 - **Clean up.** When the backup has files the main server does not have (any more), one click removes them, per folder or for all. Excluded files and folders and two-way folders are left alone.
 - **Nightly full sync.** Catches anything live sync could not see, such as files written straight to a disk.
 - **Host independent.** Everything runs inside the containers. The host only needs Docker.
@@ -46,8 +45,8 @@ One image runs in two roles. You run it once on each server.
 1. **The main container watches your folders.** It mounts your shares read only, so it can never change anything on the main server. The Linux kernel (inotify) tells lsyncd the moment a file is created, changed, renamed or deleted in a folder you selected.
 2. **Changes are collected and sent.** lsyncd waits a few seconds (the *Delay* setting, 5 by default), then sends only the changed files to the backup with rsync over SSH. A rename becomes a move on the backup, and a deletion becomes a deletion, so the backup stays an exact copy.
 3. **The backup container receives.** It is a small SSH server that only accepts the main server's key and writes into the backup folder you mounted. It does not scan or index anything itself, which keeps the load on the backup server low.
-4. **A nightly full sync is the safety net.** Once a night, rsync compares everything and fixes what live sync could not see, for example files written directly to a disk or changes made while the backup server was offline. A safety check skips any folder that is empty on the main server, so a missing disk cannot wipe the backup.
-5. **You can check at any time.** *Count files* counts folders, files and size on both servers, and shows the free space of every storage the folders are on (the array and each pool). *Compare* checks every file's name, size and date on both servers and lists anything that differs. Where the backup has more, *Clean up* removes what is no longer on the main server.
+4. **A nightly full sync is the safety net.** Once a night, rsync compares everything and fixes what live sync could not see, for example files written directly to a disk or changes made while the backup server was offline. A safety check skips any folder that is empty on the main server, so a missing disk cannot wipe the backup. Afterwards it runs a Check, so the morning after you see whether both servers match.
+5. **You can check at any time.** *Check* compares every file's name, size and date on both servers and lists anything that differs, then counts folders, files and size on both servers and shows the free space of every storage the folders are on (the array and each pool). Where the backup has more, *Clean up* removes what is no longer on the main server.
 
 ### Live, scheduled or two-way, per folder
 
@@ -55,7 +54,7 @@ Every selected folder has a mode:
 
 - **Live** (default): the main server decides. lsyncd sends its changes to the backup within seconds, and anything changed on the backup is overwritten.
 - **Scheduled**: also a mirror of the main server, but copied every few hours (**Settings → Scheduled folders: hours between syncs**, 6 by default) instead of live. Use it for folders that change all the time, such as appdata with its databases and logs: live sync would keep sending them in between everything else. lsyncd does not watch these folders, which also saves watches (see *Large shares*). A restart of the container does not go through them again; the schedule and the nightly full sync do.
-- **Two-way**: changes on either server are copied to the other, including deletions. This runs through [Unison](https://github.com/bcpierce00/unison), which watches both servers and keeps a record of the last sync, so it can tell a new file on one side from a deleted file on the other. When the same file changed on both servers, the newest version wins and the other one is kept next to it as a conflict copy, so nothing is lost. If one whole side looks deleted, for example because a mount is missing, Unison stops instead of copying that deletion. Unison copies one file at a time, looks over the whole folder once a day for anything its watcher missed, and pauses while a task such as a full sync runs. Its first sync of a big folder takes a while: it has to read both sides once.
+- **Two-way**: changes on either server are copied to the other, including deletions. This runs through [Unison](https://github.com/bcpierce00/unison), which watches both servers and keeps a record of the last sync, so it can tell a new file on one side from a deleted file on the other. When the same file changed on both servers, the newest version wins and the other one is kept next to it as a conflict copy, so nothing is lost. If one whole side looks deleted, for example because a mount is missing, Unison stops instead of copying that deletion. Unison copies as many files at once as **Settings → Transfers at once** allows, looks over the whole folder once a day for anything its watcher missed, and pauses while a full sync or the speed test runs. While it copies, the two-way card shows its progress, the data copied, the speed and the time left. Its first sync of a big folder takes a while: it has to read both sides once.
 
 Two-way folders need write access on the main server, through the extra path `/mnt-rw`. Live and scheduled folders are never written.
 
@@ -155,10 +154,12 @@ The first full sync copies everything and can take a long time. With a lot of da
 
 On **Overview**:
 
-- **Count files** counts folders, files and size on both servers. Every row should say **Identical**.
-- **Compare** lists every file that differs. **Identical: no differences found** means the backup is an exact copy.
+Click **Check**. It compares every file on both servers, then counts them:
 
-Counting and comparing go through every file on both servers, so they only run when you click them. Do it after the first full sync, and now and then after that.
+- **Identical: no differences found** under the last comparison means the backup is an exact copy. Otherwise it lists every file that differs.
+- In the counts table, every row should say **Identical**.
+
+A Check goes through every file on both servers, so it runs only when you click it and after every full sync, such as the first one and the nightly one.
 
 ## The web interface
 
@@ -167,7 +168,7 @@ Counting and comparing go through every file on both servers, so they only run w
 | **Overview** | Current transfer speed and the last file copied, live sync status, two-way sync status, the queue of changes waiting to be sent, progress of the running task, counts on both servers and the last comparison. |
 | **Folders** | Folder tree of the main server. Tick what to sync, choose Live, Scheduled or Two-way per folder, and see where each folder goes on the backup. |
 | **Excludes** | Patterns for files and folders to skip, one per line. A pattern without a folder (`*.tmp`, `cache/`) applies to every selected folder; a full path (`/mnt/user/…`, `/backup/…` or `Mika/…`) only to the folder it lies in. |
-| **Settings** | Backup server address, delay, deletion mirroring, compression, bandwidth limit, nightly sync time, the SSH key and the speed test. |
+| **Settings** | Backup server address, delay, deletion mirroring, compression, bandwidth limit, transfers at once, nightly sync time, the SSH key and the speed test. |
 | **Log** | Everything lsyncd, rsync and the app report. |
 
 ## Large shares: raise the watch limit
@@ -215,9 +216,10 @@ A VPN such as WireGuard already encrypts everything between the servers, so SSH 
 
 The backup server only has to write what changed. To keep the rest of its work low:
 
-- **One transfer at a time.** Live sync sends one batch at a time across all folders, Unison copies one file at a time, and Unison pauses while a full sync, compare, count or speed test runs. Several transfers at once make the disks of a parity array jump back and forth, which is much slower than one after the other.
+- **Transfers at once** (**Settings**, 4 by default, 1 to 16). How many batches live sync sends at the same time across all folders, and how many files Unison copies at once. More is faster with many small files, as long as the backup's disks keep up. On a slow backup server or a parity array without turbo write, 1 is often faster: several writes at once make the disks jump back and forth.
+- **Unison waits for syncs.** Unison pauses while a full or scheduled sync or the speed test runs, so the backup's disks do one sync job at a time. A Check only reads, so Unison keeps going.
 - **Whole files** (**Settings → Send changed files whole**, on by default). The backup does not have to read the old version of a changed file to work out the difference; the main server simply sends the file again. Turn it off on a slow connection where bandwidth matters more.
-- **Counting and comparing only on request**, since both go through every file on the backup.
+- **Checks only on request and after a full sync**, since a Check goes through every file on the backup.
 - **Scheduled folders** for folders that change all the time, so they are not sent over and over.
 - On Unraid, writes to the array are often what limits the speed. **Settings → Disk Settings → Tunable (md_write_method) → reconstruct write** (turbo write) on the backup server makes them a lot faster, especially for the first full copy.
 
@@ -267,11 +269,11 @@ Then click **Apply**. The container picks the new paths up by itself and your se
 | "Different host key than before" | You rebuilt or moved the backup container. If that is expected, click **Forget backup host key**. |
 | A folder is "empty, skipped" | The folder is empty on the main server. The full sync skips it so a missing disk cannot wipe your backup. |
 | The backup has more files than the main server | Usually files removed while live sync could not see it, or with *Mirror deletions* off. Click **Clean up** in the counts table, or the button under the last comparison. It only removes what is not on the main server; excluded paths and two-way folders are left alone, and nothing is removed from a folder that is empty on the main server. |
-| Counts differ but **Compare** finds nothing | A file changed while counting. Click **Count files** again. |
+| Counts differ but the comparison finds nothing | A file changed while counting. Click **Check** again. |
 | Something was not mirrored | Files written directly to `/mnt/cache` or `/mnt/diskX` bypass live sync. The nightly full sync picks them up, or click **Full sync now**. |
 | Watched folders close to the limit | See *Large shares* above. |
 | **Changes waiting** is much higher than the rise in **Files copied** | Normal: a change can also be a new folder, a move, a deletion or a file that was already on the backup. **Files copied** only counts files whose contents were sent. |
-| A folder shows no percent, only a moving bar | rsync lists a folder bit by bit while it copies, so a big backup server never has to hold millions of items at once. Until the list is complete the card shows **… items compared, … listed so far**; after a **Count files** it shows **… of about …** and a percent. |
+| A folder shows no percent, only a moving bar | rsync lists a folder bit by bit while it copies, so a big backup server never has to hold millions of items at once. Until the list is complete the card shows **… items compared, … listed so far**; after a **Check** it shows **… of about …** and a percent. |
 | A full sync says **attempt 2 of 3, the previous one stalled** | A transfer stopped moving. After a minute the task looks on the backup server; if no rsync runs there any more, it ends the transfer at once. Otherwise rsync gives up after 10 minutes without data, and the task ends any transfer that has not moved for 12 minutes. Either way it then tries that folder again (up to 3 times). Files that were already copied are not sent again. |
 | A full sync shows **no progress for …** | The task card shows where rsync is (**Now at …**) and what it waits for. *The disk or file system*: something in that folder answers slowly or not at all, such as a network or cloud mount, or a failing disk. *The backup server*: after a minute the card also says what rsync on the backup server waits for. *Its disk*: the backup's disks cannot keep up; see *Light on the backup server*, and check the disk in the Unraid **Main** tab. *Data from this server*: the connection between the containers is stuck; set **Encryption** back to **SSH** and tell us about it. |
 | Syncing is slower than your internet connection | Run the speed test, see *Sync slower than expected?* above. |

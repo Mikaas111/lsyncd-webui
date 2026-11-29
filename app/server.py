@@ -85,6 +85,7 @@ DEFAULTS = {
     "delete": True,
     "compress": False,
     "whole_file": True,
+    "parallel": 4,
     "bwlimit": 0,
     "nightly": "03:00",
     "encryption": "ssh",
@@ -103,6 +104,9 @@ OUT_FORMAT = "--out-format=@lsw@{} %i %l %b %n"
 FILE_RE = re.compile(r"^@lsw@(\d*) (\S)(\S)\S*\s+(\d+) \d+ (.*)$")
 UNISON_BGN_RE = re.compile(r"^\[BGN\] (?:Copying|Updating file) (.+) from (\S+) to (\S+)$")
 UNISON_END_RE = re.compile(r"^\[END\] (?:Copying|Updating file) (.+)$")
+UNISON_PROGRESS_RE = re.compile(
+    r"^\s*(\d+)%\s+(\d+)/(\d+)\s+\(([\d.]+ ?\S+) of ([\d.]+ ?\S+)\)\s+(?:([\d.]+ ?\S+/s)\s+)?(\S.*?)\s+ETA\s*$"
+)
 # rsync writes numbers with thousands separators ("1,000 files..."), depending on its version and
 # locale, and newer versions put a B after byte counts ("1,811,614,517B")
 SCAN_RE = re.compile(r"^\s*([\d.,]+) files\.\.\.$")
@@ -255,6 +259,7 @@ def validate(raw, check_folders=True):
     s["delete"] = bool(raw.get("delete", True))
     s["compress"] = bool(raw.get("compress", False))
     s["whole_file"] = bool(raw.get("whole_file", True))
+    s["parallel"] = int_in(raw.get("parallel"), 1, 16, s["parallel"], "Transfers at once", errors)
 
     nightly = str(raw.get("nightly", s["nightly"]) or "").strip()
     if nightly and not TIME_RE.match(nightly):
@@ -584,8 +589,8 @@ def build_lsyncd_conf(s, folders):
         "settings {",
         f"    statusFile = {lua(STATUS_FILE)},",
         "    statusInterval = 5,",
-        # One transfer at a time across all folders: parallel writes make a parity array crawl
-        "    maxProcesses = 1,",
+        # Transfers at the same time across all folders (Settings): a slow backup does best with few
+        f"    maxProcesses = {s['parallel']},",
         "}",
         "",
     ]
@@ -673,8 +678,8 @@ def build_unison_cmd(s, folders):
         "-batch", "-ui", "text",
         # React to changes at once, and look over everything once a day for what the watcher missed
         "-repeat", "watch+86400",
-        # One file at a time (the default is 20 or more), so the backup's disks write in one go
-        "-maxthreads", "1",
+        # Files at the same time (Settings; Unison's default is 20 or more, too many for a parity array)
+        "-maxthreads", str(s["parallel"]),
         "-prefer", "newer", "-copyonconflict",
         # A run that was interrupted (a container restart) leaves its locks behind, and Unison then
         # refuses to start. This container runs the only Unison for these archives, so they are stale.
@@ -1123,6 +1128,7 @@ class Unison(Daemon):
         super().__init__()
         self.last_result = ""
         self.pending = {}  # path -> direction, from [BGN] until [END]
+        self.progress = None  # the last progress line, for the two-way card
 
     def folders(self, s):
         return twoway_folders(s)
@@ -1159,11 +1165,20 @@ class Unison(Daemon):
         return build_unison_cmd(s, folders)
 
     def on_line(self, line):
+        """Keep progress and per-file lines out of the log (several a second); record them instead."""
+        progress = UNISON_PROGRESS_RE.match(line)
+        if progress:
+            pct, done_items, items, done, total, speed, eta = progress.groups()
+            self.progress = {"percent": int(pct), "done_items": int(done_items), "items": int(items),
+                             "done": done, "total": total, "speed": speed or "", "eta": eta.strip(),
+                             "time": time.time()}
+            return True
         begin = UNISON_BGN_RE.match(line)
         if begin:
             if len(self.pending) > 1000:
                 self.pending.clear()
             self.pending[begin.group(1)] = "to main" if begin.group(2).startswith("//") else "to backup"
+            return True
         end = UNISON_END_RE.match(line)
         if end:
             path = end.group(1)
@@ -1172,7 +1187,9 @@ class Unison(Daemon):
             except OSError:
                 size = None
             transfer.file_done(path, size, self.pending.pop(path, "to backup"))
+            return True
         if line.startswith("Synchronization complete") or line.startswith("Nothing to do"):
+            self.progress = None
             self.last_activity = time.time()
             self.last_result = line
             self.last_error = ""
@@ -1186,7 +1203,7 @@ class Unison(Daemon):
 # ---------------------------------------------------------------------------
 
 JOB_NAMES = {"full": "Full sync", "scheduled": "Scheduled sync", "compare": "Compare", "count": "Count",
-             "speed": "Speed test", "clean": "Clean up backup"}
+             "check": "Check", "speed": "Speed test", "clean": "Clean up backup"}
 
 
 class Jobs:
@@ -1257,22 +1274,34 @@ class Jobs:
 
     def _run(self, kind, s, folders):
         log("task", f"{JOB_NAMES[kind]} started" + (f" for: {', '.join(folders)}" if folders else "."))
-        unison.pause()
         try:
             if kind in ("full", "scheduled"):
-                ok, message = self._full(s, folders, kind)
+                # Unison waits while a sync writes to the backup, so the backup's disks do one job at a time
+                unison.pause()
+                try:
+                    ok, message = self._full(s, folders, kind)
+                finally:
+                    unison.resume()
+                if kind == "full" and ok and not self.stop_requested:
+                    # Check right away that both servers match, as Check does
+                    checked, result = self._check(s, active_folders(s))
+                    ok, message = ok and checked, f"{message} {result}"
+            elif kind == "check":
+                ok, message = self._check(s, folders)
             elif kind == "compare":
                 ok, message = self._compare(s, folders)
             elif kind == "speed":
-                ok, message = self._speed(s)
+                unison.pause()  # measures the link and the disks without Unison's traffic
+                try:
+                    ok, message = self._speed(s)
+                finally:
+                    unison.resume()
             elif kind == "clean":
                 ok, message = self._clean(s, folders)
             else:
                 ok, message = self._count(s, folders)
         except Exception as err:  # keep the web UI alive whatever happens
             ok, message = False, f"Unexpected error: {err}"
-        finally:
-            unison.resume()
         state = "stopped" if self.stop_requested else ("done" if ok else "failed")
         if self.stop_requested:
             message = "Stopped."
@@ -1512,6 +1541,19 @@ class Jobs:
             return False, error
         return True, "Counted both servers."
 
+    def _check(self, s, folders):
+        """Compare, then count: whether both servers match file by file, and the totals."""
+        self.set(total=len(folders))  # after a full sync, which leaves two-way folders out
+        compared, compare_message = self._compare(s, folders)
+        if self.stop_requested:
+            return False, "Stopped."
+        counted, count_message = self._count(s, folders)
+        if not compared:
+            return False, compare_message
+        if not counted:
+            return False, f"{compare_message} Counting failed: {count_message}"
+        return True, f"{compare_message} Both servers counted."
+
     def _clean(self, s, folders):
         """Remove from the backup whatever is not on the main server. Nothing is copied, and files
         and folders that match an exclude are left alone. Two-way folders never get here."""
@@ -1746,6 +1788,8 @@ def status_payload():
             "last_activity": unison.last_activity,
             "last_result": unison.last_result,
             "last_error": unison.last_error,
+            # Only while it moves: Unison prints a progress line about every second then
+            "progress": unison.progress if unison.progress and time.time() - unison.progress["time"] < 15 else None,
         },
         "lsyncd": {
             "running": lsyncd.running(),
@@ -1875,7 +1919,7 @@ class Handler(BaseHTTPRequestHandler):
                     return
             message = apply_settings(settings)
             self._send(200, {"settings": settings, "message": message})
-        elif path in ("/api/jobs/full", "/api/jobs/compare", "/api/jobs/count", "/api/jobs/speed"):
+        elif path in ("/api/jobs/full", "/api/jobs/check", "/api/jobs/compare", "/api/jobs/count", "/api/jobs/speed"):
             ok, why = jobs.start(path.rsplit("/", 1)[1])
             self._send(200 if ok else 409, {"ok": ok, "error": why})
         elif path == "/api/jobs/clean":

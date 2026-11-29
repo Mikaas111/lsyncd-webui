@@ -96,7 +96,7 @@ class LsyncdConfigTest(unittest.TestCase):
         self.assertIn('targetdir = "/backup/has \\"quote\\"/"', conf)
         self.assertIn('"odd\\"name"', conf)
         self.assertIn('_extra = { "--out-format=@lsw@0 %i %l %b %n", "--timeout=600", "--whole-file", "--bwlimit=500" }', conf)
-        self.assertIn("maxProcesses = 1,", conf)  # one transfer at a time to the backup
+        self.assertIn("maxProcesses = 4,", conf)  # transfers at once, from Settings
         self.assertIn('"--out-format=@lsw@1 %i %l %b %n"', conf)
         self.assertIn("delete = true", conf)
         self.assertIn("init = false", conf)
@@ -352,6 +352,92 @@ class BackupLoadTest(unittest.TestCase):
                 daemon.proc.kill()
 
 
+class ParallelTest(unittest.TestCase):
+    def test_transfers_at_once_is_a_setting_for_lsyncd_and_unison(self):
+        s, errors = server.validate({"host": "10.0.0.2", "folders": ["Photos", "Documents"],
+                                     "twoway": ["Photos"], "parallel": 2})
+        self.assertEqual(errors, [])
+        self.assertIn("maxProcesses = 2,", server.build_lsyncd_conf(s, ["Documents"]))
+        cmd = server.build_unison_cmd(s, ["Photos"])
+        self.assertEqual(cmd[cmd.index("-maxthreads") + 1], "2")
+        for wrong in (0, 17, "many"):
+            self.assertEqual(len(server.validate({"parallel": wrong})[1]), 1)
+
+
+class CheckTest(unittest.TestCase):
+    """Check runs Compare and then Count; a full sync ends with a Check."""
+
+    class FakeUnison:
+        def __init__(self, calls):
+            self.calls = calls
+
+        def pause(self):
+            self.calls.append("pause")
+
+        def resume(self):
+            self.calls.append("resume")
+
+    def setUp(self):
+        self.calls = []
+        self.jobs = server.Jobs()
+        self.jobs.info = {"state": "running"}
+        self.s, _ = server.validate({"host": "10.0.0.2", "folders": ["Documents", "Photos"]})
+        calls = self.calls
+        self.jobs._full = lambda s, folders, kind="full": (calls.append(f"{kind} {folders}") or (True, "Synced."))
+        self.jobs._compare = lambda s, folders: (calls.append(f"compare {folders}") or (True, "Identical: no differences found."))
+        self.jobs._count = lambda s, folders: (calls.append(f"count {folders}") or (True, "Counted both servers."))
+        self.old = server.unison
+        server.unison = self.FakeUnison(calls)
+
+    def tearDown(self):
+        server.unison = self.old
+
+    def test_check_compares_then_counts(self):
+        self.jobs._run("check", self.s, ["Documents"])
+        self.assertEqual(self.calls, ["compare ['Documents']", "count ['Documents']"])  # Unison keeps going
+        self.assertEqual(self.jobs.info["state"], "done")
+        self.assertEqual(self.jobs.info["message"], "Identical: no differences found. Both servers counted.")
+
+    def test_a_failed_count_fails_the_check_but_keeps_the_comparison(self):
+        self.jobs._count = lambda s, folders: (False, "The backup server did not answer.")
+        self.jobs._run("check", self.s, ["Documents"])
+        self.assertEqual(self.jobs.info["state"], "failed")
+        self.assertIn("Identical", self.jobs.info["message"])
+        self.assertIn("Counting failed: The backup server did not answer.", self.jobs.info["message"])
+
+    def test_a_full_sync_ends_with_a_check_and_pauses_unison_only_while_it_syncs(self):
+        self.jobs._run("full", self.s, ["Documents"])
+        self.assertEqual(self.calls, ["pause", "full ['Documents']", "resume",
+                                      "compare ['Documents', 'Photos']", "count ['Documents', 'Photos']"])
+        self.assertEqual(self.jobs.info["message"], "Synced. Identical: no differences found. Both servers counted.")
+
+    def test_no_check_after_a_failed_or_scheduled_sync(self):
+        self.jobs._full = lambda s, folders, kind="full": (self.calls.append(kind) or (False, "Could not sync."))
+        self.jobs._run("full", self.s, ["Documents"])
+        self.jobs._run("scheduled", self.s, ["Documents"])
+        self.assertEqual(self.calls, ["pause", "full", "resume", "pause", "scheduled", "resume"])
+
+    def test_the_page_can_start_a_check(self):
+        self.assertIn("check", server.JOB_NAMES)
+
+
+class UnisonProgressTest(unittest.TestCase):
+    def test_progress_lines_are_read_and_kept_out_of_the_log(self):
+        daemon = server.Unison()
+        before = list(server.LOG)
+        self.assertTrue(daemon.on_line("  37%  12/40  (1.59 GiB of 454.74 GiB)  48.0 MiB/s    02:50:00 ETA"))
+        p = daemon.progress
+        self.assertEqual((p["percent"], p["done_items"], p["items"]), (37, 12, 40))
+        self.assertEqual((p["done"], p["total"], p["speed"], p["eta"]), ("1.59 GiB", "454.74 GiB", "48.0 MiB/s", "02:50:00"))
+        # Before the first second there is no speed yet
+        self.assertTrue(daemon.on_line("   0%  0/40  (0 B of 454.74 GiB)    --:-- ETA"))
+        self.assertEqual((daemon.progress["speed"], daemon.progress["eta"]), ("", "--:--"))
+        self.assertTrue(daemon.on_line("[BGN] Copying Photos/a.jpg from /data-rw to //backup-target//backup"))
+        self.assertEqual(list(server.LOG), before)
+        daemon.on_line("Synchronization complete at 03:01:02  (40 items transferred, 0 skipped, 0 failed)")
+        self.assertIsNone(daemon.progress)
+
+
 class ScheduledTest(unittest.TestCase):
     def test_scheduled_folders_are_not_watched_live(self):
         s, errors = server.validate({
@@ -504,7 +590,7 @@ class TwoWayTest(unittest.TestCase):
             self.assertIn(flag, cmd)
         self.assertEqual(cmd[cmd.index("-repeat") + 1], "watch+86400")
         self.assertIn("-ignorelocks", cmd)  # locks left by an interrupted run must not stop it
-        self.assertEqual(cmd[cmd.index("-maxthreads") + 1], "1")
+        self.assertEqual(cmd[cmd.index("-maxthreads") + 1], "4")
         self.assertIn("-rsync=false", cmd)
         self.assertNotIn("false", cmd)  # never a loose argument, Unison would take it for a root
         self.assertEqual(cmd[cmd.index("-prefer") + 1], "newer")
