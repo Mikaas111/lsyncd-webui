@@ -12,6 +12,8 @@ Built with Unraid in mind, but compatible with any Linux host running Docker.
 
 ---
 
+> **Disclaimer:** This project is largely AI-generated (vibecoded). Bugs and rough edges may exist. Use at your own risk and keep backups of important data. Contributions and feedback are welcome!
+
 ## Overview
 
 `lsyncd-webui` is a Docker-based backup and synchronization solution designed to keep a main server and a remote backup server in sync.
@@ -62,8 +64,8 @@ The system consists of two Docker containers running on separate servers.
      │  Source folders          │       │  Destination folders     │
      │  (read-only by default)  │       │                          │
      └────────────┬─────────────┘       └────────────┬─────────────┘
-                  │                                   │
-                  └────────── SSH / VPN ──────────────┘
+                  │                                  │
+                  └────────── SSH / VPN ─────────────┘
 ```
 
 ### Synchronization technologies
@@ -542,7 +544,7 @@ docker build -t lsyncd-webui .
 
 ## Development disclaimer
 
-This project was largely developed with the assistance of AI (vibecoded). While efforts have been made to test and validate its functionality, bugs, unexpected behavior and rough edges may still exist.
+This project was almost entirely developed with AI (vibecoded). While efforts have been made to test and validate its functionality, bugs, unexpected behavior and rough edges may still exist.
 
 Use at your own risk, and always maintain independent backups of important data.
 
