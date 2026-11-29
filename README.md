@@ -19,7 +19,7 @@ I built this for Unraid, but it works on any machine with Docker.
 ┌──────────────────────────┐   SSH over    ┌──────────────────────────┐
 │ lsyncd-webui             │   your VPN    │ lsyncd-webui-backup      │
 │  web UI + lsyncd         │ ────────────▶ │  SSH server + rsync      │
-│  /mnt (read only)        │   port 2222   │  /mnt/user/backup        │
+│  /source (read only)     │   port 2222   │  /backup                 │
 └──────────────────────────┘               └──────────────────────────┘
 ```
 
