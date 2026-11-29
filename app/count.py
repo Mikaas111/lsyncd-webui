@@ -48,14 +48,14 @@ def disk_usage(path):
             "id": f"{st.f_fsid}:{st.f_blocks}"}
 
 
-def distinct_disks(counts):
-    """One entry per storage among the counted folders."""
-    seen = {}
-    for counted in counts:
-        disk = (counted or {}).get("disk")
-        if disk and disk.get("id", disk.get("where")) not in seen:
-            seen[disk.get("id", disk.get("where"))] = disk
-    return list(seen.values())
+def largest_storage(counts):
+    """The largest storage the counted folders are on, as a list of one (empty if none is known).
+
+    On Unraid every share reports the disks and pools it may use: a share on the array alone,
+    one on the array and a pool, a pool on its own. The largest of these is all of the user
+    shares, which is the free space that matters. Elsewhere it is the biggest disk in use."""
+    disks = [counted["disk"] for counted in counts if counted and counted.get("disk")]
+    return [max(disks, key=lambda d: (d.get("total") or 0, d.get("free") or 0))] if disks else []
 
 
 def count_tree(root, patterns=()):

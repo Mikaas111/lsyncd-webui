@@ -12,8 +12,8 @@ Built with Unraid in mind, but compatible with any Linux host running Docker.
 
 ---
 
-> **Disclaimer:** This project is largely vibecoded. Though I check everything thoroughly and also use this tool myself everyday, bugs and rough edges may exist. Use at your own risk and keep backups of important data. Never expose this container directly to the internet. Only route traffic trough a vpn or use it locally. Contributions and feedback are welcome!<br><br>
-All server names, addresses, usernames, URLs and filesystem paths shown in this README are illustrative placeholders. Replace them with values from your own environment before use.
+> **Disclaimer:** This project is largely vibecoded. Though I check everything thoroughly and also use this tool myself every day, bugs and rough edges may exist. Use at your own risk and keep backups of important data. Never expose this container directly to the internet. Only route traffic through a VPN or use it locally. Contributions and feedback are welcome!<br><br>
+Server names and addresses in this README, such as `BACKUP-SERVER.example`, are examples: replace them with your own. Paths such as `/mnt/user`, `/backup` and `/config` are the real defaults of Unraid and the containers.
 
 ## Overview
 
@@ -34,7 +34,7 @@ A built-in web interface provides an overview of transfers, synchronization stat
 - **Two-way synchronization (Unison)** – Synchronize changes between both servers, with conflict detection and handling.
 - **Deletion mirroring** – Mirror file deletions and renames, with the option to disable deletion mirroring.
 - **Web interface** – Manage folders, settings, transfers and synchronization status from your browser.
-- **Synchronization verification** – Compare files on both servers and identify differences.
+- **Synchronization verification** – Compare and count the files on both servers with one click, and see what differs. A full sync fills this in for the folders it went over.
 - **Nightly full synchronization** – Catch changes that live synchronization may have missed.
 - **Conflict handling** – Preserve conflicting files during two-way synchronization.
 - **Folder exclusions** – Exclude individual files, patterns or directories from synchronization.
@@ -156,6 +156,8 @@ Changes made on the main server or backup server are transferred to the other.
 
 When conflicting changes occur, the conflicting versions are preserved rather than silently overwriting one another.
 
+Before Unison copies anything, it looks for changes: it reads every new or changed file in full to fingerprint it, one file at a time. The two-way card on **Overview** then shows **Scanning** and the file it reads; nothing is sent yet, so there is no speed. Unison goes by each file's date and size, and ignores inode numbers, which Unraid's user shares do not keep. It copies up to **Settings → Two-way: files at once** files at the same time (4 by default), and pauses while a full sync or the speed test runs.
+
 ---
 
 ## Installation
@@ -169,6 +171,8 @@ When conflicting changes occur, the conflicting versions are preserved rather th
 - A VPN connection such as WireGuard if the servers are located on different networks.
 
 Both containers include their required dependencies. The host system does not need to install Lsyncd, Rsync, Unison, OpenSSH or Python separately.
+
+Image: `ghcr.io/mikaas111/lsyncd-webui:latest`, for both servers.
 
 ### 1. Connect your servers
 
@@ -193,7 +197,7 @@ Replace `BACKUP-SERVER.example` with the IP address of your backup server.
 Download the Docker template:
 
 ```bash
-wget -O /example/unraid/templates/lsyncd-webui-backup.xml https://raw.githubusercontent.com/OWNER/REPOSITORY/main/unraid/lsyncd-webui-backup.xml
+wget -O /boot/config/plugins/dockerMan/templates-user/my-lsyncd-webui-backup.xml https://raw.githubusercontent.com/Mikaas111/lsyncd-webui/main/unraid/lsyncd-webui-backup.xml
 ```
 
 Then:
@@ -205,10 +209,11 @@ Then:
 
 | Setting | Value |
 |---|---|
-| Backup folder | Your backup destination, e.g. `/example/backup` |
-| Config | `/example/config/lsyncd-webui-backup` |
+| Backup folder | Where the backups go on this server, `/mnt/user/backup` by default |
+| Config | `/mnt/user/appdata/lsyncd-webui-backup` |
 | Main server key | Leave empty for now |
 | SSH port | `2222` |
+| Port without encryption | `2223`, or `0` if you never use **Encryption: None** |
 
 #### Unraid 8 / Docker Compose
 
@@ -225,7 +230,7 @@ docker compose -f backup-server.yml up -d
 Download the Docker template:
 
 ```bash
-wget -O /example/unraid/templates/lsyncd-webui.xml https://raw.githubusercontent.com/OWNER/REPOSITORY/main/unraid/lsyncd-webui-main.xml
+wget -O /boot/config/plugins/dockerMan/templates-user/my-lsyncd-webui.xml https://raw.githubusercontent.com/Mikaas111/lsyncd-webui/main/unraid/lsyncd-webui-main.xml
 ```
 
 Then:
@@ -237,15 +242,13 @@ Then:
 
 | Setting | Value |
 |---|---|
-| Storage (read-only) | `/example/storage` |
-| Storage (read-write) | `/example/storage` (two-way folders only) |
-| Config | `/example/config/lsyncd-webui` |
+| Storage (read only) | `/mnt` |
+| Storage (read-write, two-way folders) | `/mnt` |
+| Config | `/mnt/user/appdata/lsyncd-webui` |
 | Web UI port | `8484` |
 | Web UI password | Optional, recommended |
 
-The storage mapping should point to the directories you want the container to access. `/example/storage` is illustrative only; replace it with the appropriate host path in your environment.
-
-The read-write mapping is only required for two-way synchronization.
+The container sees the host's `/mnt` read only, so it can browse every share and pool. The read-write mapping (`/mnt-rw` in the container) is only written for folders you set to two-way; leave it out if you only mirror.
 
 #### Unraid 8 / Docker Compose
 
@@ -269,7 +272,7 @@ On Unraid, you can also open the interface directly through the container's WebU
 4. Paste the key into the **Main server key** field.
 5. Apply the changes.
 6. Return to the main server's web interface.
-7. Enter the backup server's address, SSH port (`2222`), user (`EXAMPLE_USER`) and destination folder (`/example/backup`).
+7. Enter the backup server's **Address**. Leave **SSH port** (`2222`), **User** (`root`) and **Target folder on the backup** (`/backup`, the backup folder as the backup container sees it) as they are, unless you changed them on the backup container.
 8. Click **Save**, then **Test connection**.
 
 Once the connection is established, the main server is authorized to synchronize data to the backup server.
@@ -287,11 +290,9 @@ You can monitor its progress from the Overview tab.
 
 ### 7. Verify the backup
 
-Once synchronization has completed, open the **Overview** tab and click **Check**.
+When the first full sync is done, the **Overview** tab shows whether both servers match: a full sync compares every file and counts them while it copies.
 
-This compares the contents of both servers and identifies differences in files and directories.
-
-Review the results to ensure the backup contains the expected data.
+Click **Check** at any time to compare and count both servers again. Review the results to ensure the backup contains the expected data.
 
 ---
 
@@ -302,7 +303,7 @@ Review the results to ensure the backup contains the expected data.
 | **Overview** | Transfer speed, last transferred file, live synchronization status, queued changes, task progress, storage statistics and comparison results. |
 | **Folders** | Browse the source directory tree, select folders and configure synchronization modes. |
 | **Excludes** | Configure patterns and paths to exclude from synchronization. |
-| **Settings** | Configure the backup server, synchronization delay, deletion behavior, encryption, bandwidth limits, nightly synchronization, SSH keys and performance tests. |
+| **Settings** | Configure the backup server, synchronization delay, deletion mirroring, whole-file transfers, compression, encryption, bandwidth limit, the interval for scheduled folders, files at once for two-way folders, the nightly full sync, the SSH key and the speed test. |
 | **Log** | View application, Lsyncd, Rsync and Unison logs. |
 
 ---
@@ -320,14 +321,17 @@ Examples:
 cache/
 ```
 
-Full paths can be used to exclude specific locations:
+A full path applies to one selected folder only. Paste it as you see it on the main server or on the backup, or start it with the folder's name. With `Documents` as a selected folder, these three are the same:
 
 ```text
-/example/source/*/nginx/
-/example/backup/temporary/
+/mnt/user/Documents/Projects/*/nginx/
+/backup/Documents/Projects/*/nginx/
+Documents/Projects/*/nginx/
 ```
 
-Exclusions are respected by synchronization and cleanup operations.
+They skip the `nginx` folder of every project in `Documents/Projects`, and only there.
+
+Excluded paths are skipped by every sync, left alone by Clean up, and not counted or compared by Check.
 
 ---
 
@@ -343,9 +347,11 @@ It identifies differences and provides information about:
 - File sizes and timestamps.
 - Files that exist only on one server.
 - Total folder sizes.
-- Storage usage and available space.
+- Free space on each server (on Unraid: all user shares together, array and pools).
 
 Check is a non-destructive comparison operation. It does not modify the files being compared.
+
+A full sync does the same while it copies. Afterwards, the folders it went over show rsync's own comparison and count, so the backup is not gone over a second time. Two-way folders, folders the sync did not cover, and all folders when deletion mirroring is off are compared and counted as with Check.
 
 ### Clean up
 
@@ -381,12 +387,18 @@ It measures:
 
 | Test | Description |
 |---|---|
-| Network without SSH | Measures network throughput between the servers without SSH encryption. |
+| Network without SSH | Measures network throughput between the servers without SSH encryption. The backup container opens a random port for a few seconds; it needs host networking, which the templates use. |
 | Without encryption | Measures throughput through the containers without SSH encryption. |
 | SSH encryption | Tests available encryption ciphers and selects the fastest. |
 | Backup disk writes | Measures write performance on the backup storage. |
 
-The results help determine whether performance is limited by the network, CPU encryption overhead or storage.
+The results help determine whether performance is limited by the network, CPU encryption overhead or storage:
+
+- **Network.** The main server's upload and the backup's download both count. If both are clearly faster than the test, a lower MTU on the VPN tunnel (such as 1380, on both ends) sometimes helps.
+- **SSH encryption.** One of the servers runs out of CPU time. The speed test already switched to the fastest cipher. Over a VPN, switch encryption off (see below).
+- **Backup disk writes.** Unraid writes to the array with parity, which is slow by default. On the backup server, set **Settings → Disk Settings → Tunable (md_write_method)** to **reconstruct write** (turbo write). A cache pool for the backup share helps too.
+
+Many small files always go slower than these numbers, because every file costs a few round trips between the servers.
 
 ### Encryption
 
@@ -421,19 +433,27 @@ Temporarily increase it:
 sysctl -w fs.inotify.max_user_watches=1048576
 ```
 
-Example only: a persistent Linux sysctl configuration is normally stored in a system configuration directory. The following illustrates the file contents and location; replace the example location with the appropriate path for your distribution:
+That lasts until the next reboot. To make it stick:
+
+- **Unraid** rebuilds `/etc` at every boot. Run the command at every boot with the *User Scripts* plugin (schedule **At Startup of Array**), or set the limit with the *Tips and Tweaks* plugin.
+- **Other Linux systems:** put it in a file in `/etc/sysctl.d/` and load it:
 
 ```bash
-echo "fs.inotify.max_user_watches=1048576" | sudo tee /example/system-config/example-lsyncd-webui.conf
-```
-
-Apply the configuration using the appropriate system command for your distribution:
-
-```bash
+echo "fs.inotify.max_user_watches=1048576" | sudo tee /etc/sysctl.d/90-lsyncd-webui.conf
 sudo sysctl --system
 ```
 
 Folders configured for scheduled synchronization do not use live filesystem watches.
+
+### Light on the backup server
+
+The backup server only has to write what changed. To keep the rest of its work low:
+
+- **One live transfer at a time.** Live sync sends one batch at a time across all folders; lsyncd requires that for syncing over SSH.
+- **Whole files** (**Settings → Send changed files whole**, on by default). The backup does not have to read the old version of a changed file to work out the difference. Turn it off on a slow connection where bandwidth matters more.
+- **Checks only on request.** A Check goes through every file on the backup. After a full sync, the folders it went over take rsync's own comparison and count instead.
+- **Scheduled folders** for folders that change all the time, such as appdata, so they are not sent over and over.
+- **Unison waits for syncs.** Unison pauses while a full or scheduled sync or the speed test runs, so the backup's disks do one sync job at a time.
 
 ---
 
@@ -464,7 +484,7 @@ docker compose pull
 docker compose up -d
 ```
 
-Configuration, keys and synchronization state are stored in the mounted configuration directory (shown as `/example/config` in examples) and persist across updates.
+Configuration, keys and synchronization state are stored in `/config` (the **Config** mapping) and persist across updates.
 
 ---
 
@@ -490,13 +510,17 @@ Configuration, keys and synchronization state are stored in the mounted configur
 | Host key changed | If the backup server was rebuilt or moved, verify the change and use Forget backup host key if appropriate. |
 | A folder is empty and skipped | The folder is empty on the main server. Empty folders are skipped to help prevent accidental deletion of backup contents. |
 | Backup contains more files than the main server | Run Check and use Clean up if the extra files are no longer needed. |
-| Changes were not mirrored | Files written directly to disks or pools may bypass live filesystem monitoring. Run a full Rsync synchronization or wait for the nightly synchronization. |
+| Changes were not mirrored | Files written directly to disks or pools may bypass live filesystem monitoring. Click **Full sync now** on Overview, or wait for the nightly full sync. |
 | Watch limit reached | Increase `fs.inotify.max_user_watches` on the main server. |
 | Synchronization is slower than expected | Run the speed test to identify the network, CPU or storage bottleneck. |
 | Encryption: None cannot be saved | Update the backup container and ensure port `2223` is accessible. |
-| Two-way synchronization cannot write to folders | Add the `/example/source-rw` mount to the main container. |
+| Two-way synchronization cannot write to folders | Add the **Storage (read-write, two-way folders)** path (`/mnt-rw` in the container) to the main container. |
 | Unraid share contents are missing | Configure the appropriate host-to-container storage mapping in the main container so the required shares are accessible. |
 | Conflict file appears | Unison detected conflicting changes. Review the conflict copy before deleting it. |
+| **Two-way sync is not running** | Open **Log** and look at the lines marked `[unison]`. Locks left behind by an interrupted run ("the archives are locked") are ignored, since the container runs the only Unison for its archives. |
+| The two-way card shows **Scanning** for a long time | Unison reads new and changed files in full before it copies them, one at a time. Big files such as disk images take a while. Nothing is sent meanwhile, so there is no speed. |
+| A full sync shows **no progress for …** | The task card shows where rsync is (**Now at …**) and what it waits for: the disk or file system on the main server, the backup server (after a minute it also says what rsync there waits for), its disk, or the connection. A stalled transfer is ended and tried again up to three times. |
+| A folder shows no percent, only a moving bar | rsync lists a folder bit by bit while it copies. Until the list is complete the card shows **… items compared, … listed so far**; after a Check it shows **… of about …** and a percent. |
 
 ---
 
@@ -511,8 +535,8 @@ Configuration, keys and synchronization state are stored in the mounted configur
 | `PLAIN_PORT` | Backup | `2223` | Port for transfers without SSH encryption. Set to `0` to disable. |
 | `AUTHORIZED_KEY` | Backup | Empty | Public key of the main server. |
 | `TZ` | Both | `UTC` | Time zone used for scheduled synchronization. |
-| `DATA_DIR` | Main | `/example/source` on Unraid, otherwise `/example/source` | Source directory. Only needed for unusual configurations. |
-| `DATA_RW_DIR` | Main | `/example/source-rw` on Unraid, otherwise `/example/source-rw` | Read-write source directory for two-way synchronization. Only needed for unusual configurations. |
+| `DATA_DIR` | Main | `/mnt/user` if it exists, otherwise `/data` | Where the shares are read. Only needed for unusual configurations. |
+| `DATA_RW_DIR` | Main | `/mnt-rw/user` if it exists, otherwise `/data-rw` | Where two-way folders are written. Only needed for unusual configurations. |
 
 ---
 
@@ -525,7 +549,7 @@ To build your own version:
 1. Fork the repository.
 2. Allow the GitHub Actions workflow to build and publish the image.
 3. Make the package public under your GitHub Packages settings.
-4. Update the image references in the Unraid templates and Docker Compose files to use your own image.
+4. Replace `mikaas111` with your GitHub name in lowercase in [`unraid/`](unraid) and [`compose/`](compose), and the template links in this README.
 
 ### Local build
 
@@ -540,18 +564,6 @@ Build the Docker image:
 ```bash
 docker build -t lsyncd-webui .
 ```
-
----
-
-## Development disclaimer
-
-This project was almost entirely developed with AI (vibecoded). While efforts have been made to test and validate its functionality, bugs, unexpected behavior and rough edges may still exist.
-
-Use at your own risk, and always maintain independent backups of important data.
-
-Never expose this container directly to the internet. Only route traffic trough a vpn or use it locally.
-
-Pull requests, bug reports and suggestions are welcome!
 
 ---
 

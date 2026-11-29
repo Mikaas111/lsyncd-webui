@@ -58,7 +58,7 @@ class ProgressTest(unittest.TestCase):
 
     def test_time_left_comes_from_lines_in_the_middle_of_a_file(self):
         jobs = server.Jobs()
-        jobs.info = {"folder": "Mika", "state": "running", "kind": "full", "phase": ""}
+        jobs.info = {"folder": "Documents", "state": "running", "kind": "full", "phase": ""}
         jobs.progress = server.new_progress()
         jobs._on_progress("1,631,351 files to consider")
         jobs._on_progress("   1,823,262,024B   0%   12.4MB/s   22:04:30")
@@ -110,8 +110,8 @@ class ExcludeTest(unittest.TestCase):
         s, _ = server.validate({
             "host": "10.0.0.2", "folders": ["Documents", "Photos"], "target": "/backup",
             "excludes": [
-                "/backup/Documents/5) Servers/*/.editorconfig",
-                "/backup/Documents/5) Servers/*/nginx/*",
+                "/backup/Documents/2) Projects/*/.editorconfig",
+                "/backup/Documents/2) Projects/*/nginx/*",
                 "/mnt/user/Photos/cache/",
                 "Photos/2024/raw/",
                 "*.tmp",
@@ -119,7 +119,7 @@ class ExcludeTest(unittest.TestCase):
             ],
         })
         self.assertEqual(server.folder_excludes(s, "Documents"),
-                         ["/5) Servers/*/.editorconfig", "/5) Servers/*/nginx/*", "*.tmp", "/Downloads/"])
+                         ["/2) Projects/*/.editorconfig", "/2) Projects/*/nginx/*", "*.tmp", "/Downloads/"])
         self.assertEqual(server.folder_excludes(s, "Photos"), ["/cache/", "/2024/raw/", "*.tmp", "/Downloads/"])
         conf = server.build_lsyncd_conf(s, ["Documents", "Photos"])
         documents, photos = conf.split("sync {")[1:]
@@ -127,7 +127,7 @@ class ExcludeTest(unittest.TestCase):
         self.assertNotIn("nginx", photos)
         cmd = server.rsync_base(s, "Photos")
         self.assertIn("/2024/raw/", cmd)
-        self.assertNotIn("/5) Servers/*/nginx/*", cmd)
+        self.assertNotIn("/2) Projects/*/nginx/*", cmd)
 
     def test_the_deepest_selected_folder_wins(self):
         s, _ = server.validate({"folders": ["Documents", "Documents/2024"],
@@ -139,19 +139,19 @@ class ExcludeTest(unittest.TestCase):
 
     def test_rsync_skips_what_the_full_path_names(self):
         with tempfile.TemporaryDirectory() as root:
-            for d in ("src/5) Servers/web/nginx/site-confs", "src/5) Servers/web/html", "dst"):
+            for d in ("src/2) Projects/web/nginx/site-confs", "src/2) Projects/web/html", "dst"):
                 os.makedirs(os.path.join(root, d))
-            for f in ("5) Servers/web/nginx/site-confs/default.conf.sample", "5) Servers/web/html/index.html"):
+            for f in ("2) Projects/web/nginx/site-confs/default.conf.sample", "2) Projects/web/html/index.html"):
                 with open(os.path.join(root, "src", f), "w") as fh:
                     fh.write("x")
-            s, _ = server.validate({"folders": ["Mika"], "target": "/backup",
-                                    "excludes": ["/backup/Mika/5) Servers/*/nginx/*"]}, check_folders=False)
-            s["folders"] = ["Mika"]
-            cmd = [c for c in server.rsync_base(s, "Mika") if not c.startswith("--timeout")]
+            s, _ = server.validate({"folders": ["Documents"], "target": "/backup",
+                                    "excludes": ["/backup/Documents/2) Projects/*/nginx/*"]}, check_folders=False)
+            s["folders"] = ["Documents"]
+            cmd = [c for c in server.rsync_base(s, "Documents") if not c.startswith("--timeout")]
             subprocess.run(cmd + [os.path.join(root, "src") + "/", os.path.join(root, "dst") + "/"], check=True)
             copied = sorted(os.path.relpath(os.path.join(d, f), os.path.join(root, "dst"))
                             for d, _, files in os.walk(os.path.join(root, "dst")) for f in files)
-        self.assertEqual(copied, ["5) Servers/web/html/index.html"])
+        self.assertEqual(copied, ["2) Projects/web/html/index.html"])
 
 
 class CleanUpTest(unittest.TestCase):
@@ -229,12 +229,17 @@ class CleanUpTest(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("two-way", why)
 
-    def test_free_space_is_given_per_storage(self):
-        disks = count.distinct_disks([{"disk": count.disk_usage(TMP.name)},
-                                      {"disk": count.disk_usage(os.path.join(TMP.name, "data"))},
-                                      {"disk": count.disk_usage("/proc")}])
-        self.assertEqual(len(disks), 2)  # the two temp folders share one storage
-        self.assertTrue(all({"total", "free", "where", "id"} <= set(d) for d in disks))
+    def test_free_space_is_that_of_the_largest_storage(self):
+        tb = 10 ** 12
+        # As on Unraid: a share on the array alone, one on the array and a pool, a pool on its own
+        array = {"total": 6 * tb, "free": 1.19 * tb, "where": "user", "id": "1:1"}
+        user_shares = {"total": 6.5 * tb, "free": 1.56 * tb, "where": "user", "id": "1:2"}
+        pool = {"total": 0.5 * tb, "free": 0.37 * tb, "where": "cache-nvme", "id": "2:1"}
+        folders = [{"disk": array}, {"disk": pool}, {"disk": user_shares}, {"missing": True}, None]
+        self.assertEqual(count.largest_storage(folders), [user_shares])
+        self.assertEqual(count.largest_storage([{"missing": True}]), [])
+        real = count.largest_storage([{"disk": count.disk_usage(TMP.name)}])
+        self.assertTrue({"total", "free", "where", "id"} <= set(real[0]))
 
 
 class SyncStatsTest(unittest.TestCase):
@@ -608,9 +613,9 @@ class FullSyncProgressTest(unittest.TestCase):
         waiting = [["S", "do_select"]] * 10
         writing = [["D", "folio_wait_bit_common"]] * 7 + [["R", "0"]] * 3
         found = [{"cpu": 2, "waits": waiting, "file": ""},
-                 {"cpu": 30, "waits": writing, "file": "/backup/Mika/School/.raspios.img.Xy12"}]
+                 {"cpu": 30, "waits": writing, "file": "/backup/Documents/Images/.raspios.img.Xy12"}]
         self.assertEqual(describe(found, "/backup"),
-                         "On the backup server, rsync waits for its disk (Mika/School/.raspios.img.Xy12).")
+                         "On the backup server, rsync waits for its disk (Documents/Images/.raspios.img.Xy12).")
         self.assertIn("connection between them is stuck",
                       describe([{"cpu": 0, "waits": waiting, "file": ""}] * 2, "/backup"))
         busy = describe([{"cpu": 98, "waits": [["R", "0"]] * 10, "file": ""}, {"cpu": 1, "waits": waiting, "file": ""}],

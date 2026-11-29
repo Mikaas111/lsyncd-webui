@@ -486,7 +486,7 @@ def locate_pattern(s, pattern):
     """(folder, rest) when an exclude names a path inside one of the selected folders, else None.
 
     People paste full paths, as they see them on the main server or on the backup:
-    "/mnt/user/Mika/5) Servers/*/nginx/", "/backup/Mika/...", or "Mika/5) Servers/...".
+    "/mnt/user/Documents/2) Projects/*/nginx/", "/backup/Documents/...", or "Documents/2) Projects/...".
     rsync matches excludes inside each selected folder, so such a path matches nothing as written.
     """
     path = pattern.strip()
@@ -1637,9 +1637,9 @@ class Jobs:
             per_folder[folder]["from_sync"] = True
         update_state(counts={
             "time": time.time(), "folders": per_folder, "error": error,
-            # Every storage the folders are on: the array and pools can each have their own free space
-            "disks_main": count.distinct_disks(main.values()),
-            "disks_backup": count.distinct_disks(backup.values()),
+            # Free space per server: the largest storage its folders are on (on Unraid, the user shares)
+            "disks_main": count.largest_storage(main.values()),
+            "disks_backup": count.largest_storage(backup.values()),
         })
         self.set(percent=100)
         if error:

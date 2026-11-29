@@ -300,7 +300,7 @@ details summary:hover { color: var(--text); }
           <tr><td><code>cache/</code></td><td>Every folder named cache, with everything in it</td></tr>
           <tr><td><code>/Downloads/</code></td><td>Only the Downloads folder directly inside a selected folder</td></tr>
           <tr><td><code>Projects/*/build/</code></td><td>A build folder one level below Projects</td></tr>
-          <tr><td><code>/mnt/user/Mika/5) Servers/*/nginx/</code></td><td>Only in the selected folder Mika: the nginx folder of every folder in <i>5) Servers</i>. The same as <code>/backup/Mika/…</code> or <code>Mika/…</code></td></tr>
+          <tr><td><code>/mnt/user/Documents/Projects/*/nginx/</code></td><td>Only in the selected folder Documents: the nginx folder of every folder in <i>Projects</i>. The same as <code>/backup/Documents/…</code> or <code>Documents/…</code></td></tr>
         </table>
       </div>
       <p class="small muted">Files that were already on the backup before you excluded them stay there. Run a full sync after changing excludes.</p>
@@ -698,7 +698,7 @@ function renderCounts(st) {
   const all = Object.keys(c.folders).length, fromSync = Object.values(c.folders).filter(v => v.from_sync).length;
   const by = fromSync ? `, ${fromSync === all ? "" : `${num(fromSync)} of ${num(all)} folders `}by the full sync, which went over every file on both servers` : "";
   const f = [`Counted ${stamp(c.time)}${by}` + (c.stale ? ", before the last clean-up: click Check to see the result" : "")];
-  // One entry per storage (array, pools); with more than one, each says which it is
+  // One storage per server (the largest its folders are on); older counts may have more, each named
   const free = (label, disks) => {
     disks = (disks || []).filter(Boolean);
     if (!disks.length) return;
