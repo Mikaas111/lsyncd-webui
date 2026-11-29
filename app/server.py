@@ -104,6 +104,8 @@ OUT_FORMAT = "--out-format=@lsw@{} %i %l %b %n"
 FILE_RE = re.compile(r"^@lsw@(\d*) (\S)(\S)\S*\s+(\d+) \d+ (.*)$")
 UNISON_BGN_RE = re.compile(r"^\[BGN\] (?:Copying|Updating file) (.+) from (\S+) to (\S+)$")
 UNISON_END_RE = re.compile(r"^\[END\] (?:Copying|Updating file) (.+)$")
+# While Unison looks for changes it prints a spinner (- \ | /) and the file it reads, such as "| Photos/a.jpg"
+UNISON_SCAN_RE = re.compile(r"^[-\\|/] (\S.*)$")
 UNISON_PROGRESS_RE = re.compile(
     r"^\s*(\d+)%\s+(\d+)/(\d+)\s+\(([\d.]+ ?\S+) of ([\d.]+ ?\S+)\)\s+(?:([\d.]+ ?\S+/s)\s+)?(\S.*?)\s+ETA\s*$"
 )
@@ -713,6 +715,10 @@ def build_unison_cmd(s, folders):
         # Files at the same time (Settings; Unison's default is 20 or more, too many for a parity array)
         "-maxthreads", str(s["parallel"]),
         "-prefer", "newer", "-copyonconflict",
+        # Unison takes a file as unchanged when its date and inode number are. Unraid's user shares
+        # (shfs) do not keep inode numbers, so it would read every file in full again to fingerprint
+        # it. Date and size are enough, as for rsync.
+        "-ignoreinodenumbers=true",
         # A run that was interrupted (a container restart) leaves its locks behind, and Unison then
         # refuses to start. This container runs the only Unison for these archives, so they are stale.
         "-ignorelocks",
@@ -1162,6 +1168,7 @@ class Unison(Daemon):
         self.last_result = ""
         self.pending = {}  # path -> direction, from [BGN] until [END]
         self.progress = None  # the last progress line, for the two-way card
+        self.scanning = None  # the file it reads while it looks for changes
 
     def folders(self, s):
         return twoway_folders(s)
@@ -1199,8 +1206,13 @@ class Unison(Daemon):
 
     def on_line(self, line):
         """Keep progress and per-file lines out of the log (several a second); record them instead."""
+        scan = UNISON_SCAN_RE.match(line)
+        if scan:
+            self.scanning = {"path": scan.group(1), "time": time.time()}
+            return True
         progress = UNISON_PROGRESS_RE.match(line)
         if progress:
+            self.scanning = None
             pct, done_items, items, done, total, speed, eta = progress.groups()
             self.progress = {"percent": int(pct), "done_items": int(done_items), "items": int(items),
                              "done": done, "total": total, "speed": speed or "", "eta": eta.strip(),
@@ -1222,7 +1234,7 @@ class Unison(Daemon):
             transfer.file_done(path, size, self.pending.pop(path, "to backup"))
             return True
         if line.startswith("Synchronization complete") or line.startswith("Nothing to do"):
-            self.progress = None
+            self.progress = self.scanning = None
             self.last_activity = time.time()
             self.last_result = line
             self.last_error = ""
@@ -1887,6 +1899,8 @@ def status_payload():
             "last_error": unison.last_error,
             # Only while it moves: Unison prints a progress line about every second then
             "progress": unison.progress if unison.progress and time.time() - unison.progress["time"] < 15 else None,
+            # Reading a big file to fingerprint it takes a while, so this one stays longer
+            "scanning": unison.scanning if unison.scanning and time.time() - unison.scanning["time"] < 300 else None,
         },
         "lsyncd": {
             "running": lsyncd.running(),

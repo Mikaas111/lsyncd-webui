@@ -476,16 +476,21 @@ function renderOverview(st) {
   const u = st.unison;
   $("#twoway-card").hidden = !u.folders.length;
   if (u.folders.length) {
-    $("#u-state").textContent = u.running ? (u.paused ? "Paused" : u.progress ? "Copying" : "Running") : "Stopped";
+    $("#u-state").textContent = u.running ? (u.paused ? "Paused" : u.progress ? "Copying" : u.scanning ? "Scanning" : "Running") : "Stopped";
     $("#u-state-s").textContent = u.paused ? "while a sync writes to the backup, so its disks do one job at a time"
       : u.running ? "since " + stamp(u.since) : (u.last_error || "");
     $("#u-folders").textContent = num(u.folders.length);
     $("#u-folders-s").textContent = u.folders.join(", ");
     $("#u-last").textContent = ago(u.last_activity);
     $("#u-last-s").textContent = u.last_result || "";
-    // While Unison copies: its own progress line, read from its output
-    const p = u.running ? u.progress : null;
-    $("#u-progress").hidden = !p;
+    // While Unison copies: its own progress line, read from its output. Before that, the file it reads
+    const p = u.running ? u.progress : null, scan = u.running && !p ? u.scanning : null;
+    $("#u-progress").hidden = !p && !scan;
+    $("#u-bar").parentElement.classList.toggle("unknown", !p);
+    if (scan) {
+      $("#u-bar").style.width = "";
+      $("#u-progress-s").innerHTML = (u.paused ? "Paused · " : "") + `Looking for changes: reading <span class="mono" style="overflow-wrap:anywhere">${esc(scan.path)}</span> to see whether it changed. Nothing is copied yet, so there is no speed.`;
+    }
     if (p) {
       $("#u-bar").style.width = Math.max(2, p.percent) + "%";
       const bits = [`${p.percent}%`, `${num(p.done_items)} of ${num(p.items)} items`, `${esc(p.done)} of ${esc(p.total)}`];

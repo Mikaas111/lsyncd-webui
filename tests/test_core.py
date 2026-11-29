@@ -526,6 +526,17 @@ class UnisonProgressTest(unittest.TestCase):
         daemon.on_line("Synchronization complete at 03:01:02  (40 items transferred, 0 skipped, 0 failed)")
         self.assertIsNone(daemon.progress)
 
+    def test_the_file_it_reads_while_looking_for_changes_is_shown_not_logged(self):
+        daemon = server.Unison()
+        before = list(server.LOG)
+        for spinner in "-\\|/":
+            self.assertTrue(daemon.on_line(f"{spinner} backup/vm/20261026_0200_vdisk1.img"))
+        self.assertEqual(daemon.scanning["path"], "backup/vm/20261026_0200_vdisk1.img")
+        self.assertEqual(list(server.LOG), before)
+        self.assertFalse(daemon.on_line("Looking for changes"))  # other lines still go to the log
+        daemon.on_line("  0%  0/2  (1.3 KiB of 454.74 GiB)  --:-- ETA")
+        self.assertIsNone(daemon.scanning)  # copying now
+
 
 class ScheduledTest(unittest.TestCase):
     def test_scheduled_folders_are_not_watched_live(self):
@@ -679,6 +690,7 @@ class TwoWayTest(unittest.TestCase):
             self.assertIn(flag, cmd)
         self.assertEqual(cmd[cmd.index("-repeat") + 1], "watch+86400")
         self.assertIn("-ignorelocks", cmd)  # locks left by an interrupted run must not stop it
+        self.assertIn("-ignoreinodenumbers=true", cmd)  # Unraid's user shares do not keep inode numbers
         self.assertEqual(cmd[cmd.index("-maxthreads") + 1], "4")
         self.assertIn("-rsync=false", cmd)
         self.assertNotIn("false", cmd)  # never a loose argument, Unison would take it for a root
