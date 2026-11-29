@@ -6,9 +6,13 @@
 **It works great and you are free to use it, but use it AT YOUR OWN RISK!**<br>
 **I am NOT responsible for ANY lost data!!**<br>
 
-A live, one-way mirror from a main server to a backup server, with a web interface.
+lsyncd-webui is one of the best ways to keep your main server and offsite backup server in sync. It is very fast, very stable, and very reliable.
+I made this because I was fed up with the currently available backup solutions. They are either schedule bound, don´t have the possibility to transfer both ways, or go out of sync after a while.
+lsyncd-webui fixes all these issues.
+It's live, very fast, has the possibility to do both one way mirrors and two way syncs per folder, and runs scheduled checks to see if it's still in sync.
 Every file you create, change, rename or delete on the main server shows up on the backup within seconds.
-Built for Unraid, but it runs on any machine with Docker.
+
+I built this for Unraid, but it works on any machine with Docker.
 
 ```
  Main server                                 Backup server
