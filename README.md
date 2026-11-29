@@ -33,7 +33,7 @@ Image: `ghcr.io/mikaas111/lsyncd-webui:latest`
 - **Live transfer view.** The current speed and the last file that was copied in full, updated every 2 seconds.
 - **Speed test.** Finds what limits the sync speed (the network, SSH encryption or the backup's disks) and switches to the fastest encryption.
 - **Encryption optional over a VPN.** A VPN already encrypts everything, so SSH encryption can be switched off to spare a slow CPU. The backup still only lets in the main server's key.
-- **Check.** One click compares every file on both servers (a dry run that lists what differs, without changing anything), then counts folders, files and total size per folder on both servers, side by side. Every full sync ends with a Check.
+- **Check.** One click compares every file on both servers (a dry run that lists what differs, without changing anything), then counts folders, files and total size per folder on both servers, side by side. A full sync does both while it copies, so afterwards it fills these in for the folders it went over and only checks the others.
 - **Clean up.** When the backup has files the main server does not have (any more), one click removes them, per folder or for all. Excluded files and folders and two-way folders are left alone.
 - **Nightly full sync.** Catches anything live sync could not see, such as files written straight to a disk.
 - **Host independent.** Everything runs inside the containers. The host only needs Docker.
@@ -45,7 +45,7 @@ One image runs in two roles. You run it once on each server.
 1. **The main container watches your folders.** It mounts your shares read only, so it can never change anything on the main server. The Linux kernel (inotify) tells lsyncd the moment a file is created, changed, renamed or deleted in a folder you selected.
 2. **Changes are collected and sent.** lsyncd waits a few seconds (the *Delay* setting, 5 by default), then sends only the changed files to the backup with rsync over SSH. A rename becomes a move on the backup, and a deletion becomes a deletion, so the backup stays an exact copy.
 3. **The backup container receives.** It is a small SSH server that only accepts the main server's key and writes into the backup folder you mounted. It does not scan or index anything itself, which keeps the load on the backup server low.
-4. **A nightly full sync is the safety net.** Once a night, rsync compares everything and fixes what live sync could not see, for example files written directly to a disk or changes made while the backup server was offline. A safety check skips any folder that is empty on the main server, so a missing disk cannot wipe the backup. Afterwards it runs a Check, so the morning after you see whether both servers match.
+4. **A nightly full sync is the safety net.** Once a night, rsync compares everything and fixes what live sync could not see, for example files written directly to a disk or changes made while the backup server was offline. A safety check skips any folder that is empty on the main server, so a missing disk cannot wipe the backup. Afterwards the comparison and the counts show whether both servers match: for the folders the sync went over they come from rsync itself, the others are checked.
 5. **You can check at any time.** *Check* compares every file's name, size and date on both servers and lists anything that differs, then counts folders, files and size on both servers and shows the free space of every storage the folders are on (the array and each pool). Where the backup has more, *Clean up* removes what is no longer on the main server.
 
 ### Live, scheduled or two-way, per folder
@@ -159,7 +159,7 @@ Click **Check**. It compares every file on both servers, then counts them:
 - **Identical: no differences found** under the last comparison means the backup is an exact copy. Otherwise it lists every file that differs.
 - In the counts table, every row should say **Identical**.
 
-A Check goes through every file on both servers, so it runs only when you click it and after every full sync, such as the first one and the nightly one.
+A Check goes through every file on both servers, so it only runs when you click it. A full sync, such as the first one and the nightly one, fills both in as well: rsync compares every file on both servers while it copies (and removes what is only on the backup), and counts them at the end, so those folders are not gone over a second time. Two-way folders, folders the sync did not cover, and all folders when *Mirror deletions* is off are compared and counted after it as with **Check**. The counts card says which folders took the count of the full sync.
 
 ## The web interface
 
@@ -219,7 +219,7 @@ The backup server only has to write what changed. To keep the rest of its work l
 - **Transfers at once** (**Settings**, 4 by default, 1 to 16). How many batches live sync sends at the same time across all folders, and how many files Unison copies at once. More is faster with many small files, as long as the backup's disks keep up. On a slow backup server or a parity array without turbo write, 1 is often faster: several writes at once make the disks jump back and forth.
 - **Unison waits for syncs.** Unison pauses while a full or scheduled sync or the speed test runs, so the backup's disks do one sync job at a time. A Check only reads, so Unison keeps going.
 - **Whole files** (**Settings → Send changed files whole**, on by default). The backup does not have to read the old version of a changed file to work out the difference; the main server simply sends the file again. Turn it off on a slow connection where bandwidth matters more.
-- **Checks only on request and after a full sync**, since a Check goes through every file on the backup.
+- **Checks only on request**, since a Check goes through every file on the backup. After a full sync, the folders it went over take rsync's own comparison and count, and the backup is only asked for its free space.
 - **Scheduled folders** for folders that change all the time, so they are not sent over and over.
 - On Unraid, writes to the array are often what limits the speed. **Settings → Disk Settings → Tunable (md_write_method) → reconstruct write** (turbo write) on the backup server makes them a lot faster, especially for the first full copy.
 

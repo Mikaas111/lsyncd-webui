@@ -111,6 +111,13 @@ UNISON_PROGRESS_RE = re.compile(
 # locale, and newer versions put a B after byte counts ("1,811,614,517B")
 SCAN_RE = re.compile(r"^\s*([\d.,]+) files\.\.\.$")
 CONSIDER_RE = re.compile(r"^\s*([\d.,]+) files to consider$")
+# rsync's summary at the end of a folder (--info=stats2), such as
+# "Number of files: 1,107 (reg: 1,103, dir: 3, link: 1)" and "Total file size: 4,007 bytes"
+STATS_FILES_RE = re.compile(r"^Number of files: ([\d.,']+)(?: \((.*)\))?$")
+STATS_DIRS_RE = re.compile(r"\bdir: ([\d.,']+)")
+STATS_COUNT_RE = re.compile(r"^Number of (deleted files|regular files transferred): ([\d.,']+)")
+STATS_SIZE_RE = re.compile(r"^Total file size: ([\d.,']+) bytes")
+STATS_OTHER_RE = re.compile(r"^(Number of |Total |Literal data|Matched data|File list |sent [\d.,']+ bytes|total size is )")
 # rsync exits when nothing moves for this long; the folder is then tried again
 RSYNC_TIMEOUT = 600
 STALL_ATTEMPTS = 3
@@ -551,6 +558,30 @@ def remote_count_folder(s, folder):
     return None, explain_ssh_error(err) or err or f"Counting failed (code {result.returncode})."
 
 
+def remote_disks(s, folders):
+    """Size and free space of the storage under each folder on the backup server, without counting
+    anything. Uses count.py of the backup container. Returns ({path: disk}, error)."""
+    paths = [remote_dir(s, f) for f in folders]
+    script = ("import json, sys; sys.path.insert(0, sys.argv[1]); import count; "
+              "print(json.dumps({p: count.disk_usage(p) for p in sys.argv[2:]}))")
+    command = f"python3 -c {shlex.quote(script)} {shlex.quote(os.path.dirname(REMOTE_COUNT))} "
+    try:
+        result = ssh(command + " ".join(shlex.quote(p) for p in paths), timeout=120)
+    except subprocess.TimeoutExpired:
+        return None, "The backup server did not answer."
+    if result.returncode == 0:
+        try:
+            return json.loads(result.stdout), None
+        except ValueError:
+            pass
+    return None, explain_ssh_error(result.stderr) or result.stderr.strip() or f"Failed (code {result.returncode})."
+
+
+def in_order(s, folders):
+    """Folders in the order of Settings, any others after them."""
+    return sorted(folders, key=lambda f: s["folders"].index(f) if f in s["folders"] else len(s["folders"]))
+
+
 def remote_count_with_find(paths):
     """Fallback for a backup target that is not the lsyncd-webui backup container."""
     script = (
@@ -806,7 +837,8 @@ def end_group(proc):
 def new_progress(expected=0):
     """Counts for the folder rsync works on. expected: its items at the last count, if any."""
     return {"active": True, "seen": time.monotonic(), "scanned": 0, "listed": 0, "final": False,
-            "expected": expected, "checked": 0, "bytes": 0, "sent_percent": 0, "speed": "", "eta": ""}
+            "expected": expected, "checked": 0, "bytes": 0, "sent_percent": 0, "speed": "", "eta": "",
+            "stats": {}}
 
 
 def sync_progress(p):
@@ -1214,6 +1246,7 @@ class Jobs:
         self.stop_requested = False
         self.info = None
         self.progress = {}  # counts of the folder rsync is on, while it runs
+        self.synced = {}  # folder -> rsync's counts, for folders the last full sync made identical
 
     def busy(self):
         return self.thread is not None and self.thread.is_alive()
@@ -1276,6 +1309,7 @@ class Jobs:
         log("task", f"{JOB_NAMES[kind]} started" + (f" for: {', '.join(folders)}" if folders else "."))
         try:
             if kind in ("full", "scheduled"):
+                self.synced = {}
                 # Unison waits while a sync writes to the backup, so the backup's disks do one job at a time
                 unison.pause()
                 try:
@@ -1283,8 +1317,12 @@ class Jobs:
                 finally:
                     unison.resume()
                 if kind == "full" and ok and not self.stop_requested:
-                    # Check right away that both servers match, as Check does
-                    checked, result = self._check(s, active_folders(s))
+                    # Check that both servers match. The sync itself just compared its folders file by file
+                    # and counted them, so only the others are compared and counted again: two-way folders,
+                    # folders it did not cover, and all of them when deletions are not mirrored.
+                    synced = dict(self.synced)
+                    rest = [f for f in active_folders(s) if f not in synced]
+                    checked, result = self._check(s, rest, synced)
                     ok, message = ok and checked, f"{message} {result}"
             elif kind == "check":
                 ok, message = self._check(s, folders)
@@ -1397,6 +1435,8 @@ class Jobs:
             return
         if line.strip() in ("building file list ...", "sending incremental file list"):
             return
+        if self._on_stats(p.setdefault("stats", {}), line):
+            return
         match = PROGRESS_RE.match(line)
         if not match:
             log("rsync", line)
@@ -1407,6 +1447,26 @@ class Jobs:
         else:
             p["listed"] = max(p["listed"], int(match.group(7)))
             p["final"] = p["final"] or match.group(5) == "to"
+
+    @staticmethod
+    def _on_stats(stats, line):
+        """rsync's summary at the end of a folder: kept for the check after a full sync, not logged."""
+        match = STATS_FILES_RE.match(line)
+        if match:
+            dirs = STATS_DIRS_RE.search(match.group(2) or "")
+            dirs = plain_int(dirs.group(1)) if dirs else 0
+            # rsync counts the folder itself among its folders; Count does not
+            stats.update(dirs=max(0, dirs - 1), files=plain_int(match.group(1)) - dirs)
+            return True
+        match = STATS_COUNT_RE.match(line)
+        if match:
+            stats["deleted" if match.group(1) == "deleted files" else "copied"] = plain_int(match.group(2))
+            return True
+        match = STATS_SIZE_RE.match(line)
+        if match:
+            stats["bytes"] = plain_int(match.group(1))
+            return True
+        return bool(STATS_OTHER_RE.match(line))
 
     @staticmethod
     def _expected_items(folder):
@@ -1440,14 +1500,18 @@ class Jobs:
             # name2 reports every item compared, so the progress keeps moving. The folder is listed bit by
             # bit (rsync's default), never in full up front: a list of millions of items costs the backup
             # server minutes of CPU and lots of memory before anything moves.
-            cmd = rsync_base(s, folder) + ["--info=progress2,name2", OUT_FORMAT.format("")]
+            # stats2: rsync's own count at the end, so the check afterwards need not count this folder again
+            cmd = rsync_base(s, folder) + ["--info=progress2,name2,stats2", OUT_FORMAT.format("")]
             if s["delete"]:
                 cmd.append("--delete")
             cmd += [src + "/", f"{SSH_ALIAS}:{remote_dir(s, folder)}/"]
+            copied = deleted = 0
             for attempt in range(1, STALL_ATTEMPTS + 1):
                 self.set(attempt=attempt, attempts=STALL_ATTEMPTS)
                 self.progress = new_progress(expected)
                 code = self._run_rsync(cmd, self._on_progress, guard=True)
+                stats = self.progress.get("stats", {})
+                copied, deleted = copied + stats.get("copied", 0), deleted + stats.get("deleted", 0)
                 self.progress = {}
                 if code not in RETRY_CODES or self.stop_requested or attempt == STALL_ATTEMPTS:
                     break
@@ -1458,6 +1522,11 @@ class Jobs:
             self.set(attempt=0)
             if code in (0, 24):  # 24: some files vanished during the transfer
                 self.set(percent=100)
+                if s["delete"] and {"dirs", "files", "bytes"} <= set(stats):
+                    # With --delete, rsync went over every file on both servers and fixed what differed,
+                    # including removing what is only on the backup: both now hold what it counted
+                    self.synced[folder] = {k: stats[k] for k in ("dirs", "files", "bytes")}
+                    self.synced[folder].update(copied=copied, deleted=deleted)
             elif self.stop_requested:
                 break
             else:
@@ -1479,7 +1548,9 @@ class Jobs:
                 update_state(last_scheduled=result)  # this run covered the scheduled folders too
         return ok, message
 
-    def _compare(self, s, folders):
+    def _compare(self, s, folders, synced=None):
+        """Dry run per folder. synced: folders a full sync just made identical, recorded as they are."""
+        synced = synced or {}
         lines, total, problems = [], 0, []
         extra = {}  # folder -> items that are only on the backup (two-way folders not included)
         for index, folder in enumerate(folders, 1):
@@ -1508,7 +1579,9 @@ class Jobs:
         ok = not problems and not self.stop_requested
         update_state(last_compare={
             "time": time.time(), "ok": ok, "differences": total,
-            "problems": problems, "folders": folders, "lines": lines, "extra": extra,
+            "problems": problems, "folders": in_order(s, list(folders) + [f for f in synced if f not in folders]),
+            "lines": lines, "extra": extra,
+            "synced": {f: {"copied": v.get("copied", 0), "deleted": v.get("deleted", 0)} for f, v in synced.items()},
         })
         if problems:
             return False, "Could not compare: " + ", ".join(problems)
@@ -1516,7 +1589,9 @@ class Jobs:
             return ok, "Identical: no differences found."
         return ok, f"{total} difference(s) found."
 
-    def _count(self, s, folders):
+    def _count(self, s, folders, synced=None):
+        """Count on both servers. synced: folders a full sync just made identical, with rsync's count."""
+        synced = synced or {}
         main = {}
         self.set(total=len(folders), items=0, scanned=0, checked=0, bytes=0)
         for index, folder in enumerate(folders, 1):
@@ -1525,10 +1600,28 @@ class Jobs:
             self.set(phase="Counting on the main server", folder=folder, index=index,
                      percent=int((index - 1) / len(folders) * 50))
             main[folder] = count.count_tree(source_dir(folder), folder_excludes(s, folder))
+        for folder, counted in synced.items():
+            main[folder] = {k: counted[k] for k in ("dirs", "files", "bytes")}
+            main[folder].update(errors=0, disk=count.disk_usage(source_dir(folder)))
         self.set(phase="Counting on the backup server", folder="", percent=50)
         backup, error = remote_count(s, folders)
         backup = backup or {}
-        per_folder = {f: {"main": main.get(f), "backup": backup.get(remote_dir(s, f))} for f in folders}
+        from_sync = []
+        if synced and not error:
+            # The same as on the main server; only the free space is asked for
+            disks, disk_error = remote_disks(s, list(synced))
+            if disk_error is None:
+                for folder in synced:
+                    backup[remote_dir(s, folder)] = dict(main[folder], disk=disks.get(remote_dir(s, folder)))
+                    from_sync.append(folder)
+            else:  # a backup container that cannot answer that: count there after all
+                log("task", f"Count: free space on the backup server not read ({disk_error}), counting there instead.")
+                found, error = remote_count(s, list(synced))
+                backup.update(found or {})
+        everything = in_order(s, list(folders) + [f for f in synced if f not in folders])
+        per_folder = {f: {"main": main.get(f), "backup": backup.get(remote_dir(s, f))} for f in everything}
+        for folder in from_sync:
+            per_folder[folder]["from_sync"] = True
         update_state(counts={
             "time": time.time(), "folders": per_folder, "error": error,
             # Every storage the folders are on: the array and pools can each have their own free space
@@ -1539,20 +1632,23 @@ class Jobs:
         if error:
             log("task", f"Count: {error}")
             return False, error
-        return True, "Counted both servers."
+        if from_sync and not folders:
+            return True, "Counts taken from the sync."
+        return True, "Both servers counted."
 
-    def _check(self, s, folders):
-        """Compare, then count: whether both servers match file by file, and the totals."""
-        self.set(total=len(folders))  # after a full sync, which leaves two-way folders out
-        compared, compare_message = self._compare(s, folders)
+    def _check(self, s, folders, synced=None):
+        """Compare, then count: whether both servers match file by file, and the totals.
+        synced: folders a full sync just made identical; they are not compared or counted again."""
+        self.set(total=len(folders))
+        compared, compare_message = self._compare(s, folders, synced)
         if self.stop_requested:
             return False, "Stopped."
-        counted, count_message = self._count(s, folders)
+        counted, count_message = self._count(s, folders, synced)
         if not compared:
             return False, compare_message
         if not counted:
             return False, f"{compare_message} Counting failed: {count_message}"
-        return True, f"{compare_message} Both servers counted."
+        return True, f"{compare_message} {count_message}"
 
     def _clean(self, s, folders):
         """Remove from the backup whatever is not on the main server. Nothing is copied, and files

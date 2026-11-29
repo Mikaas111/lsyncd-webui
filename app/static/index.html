@@ -248,14 +248,14 @@ details summary:hover { color: var(--text); }
 
     <div class="card">
       <h2>Main server vs backup</h2>
-      <p class="lead">Folders and files on both servers, counted with the same excludes. Counted by <b>Check</b>, which also runs after every full sync.</p>
+      <p class="lead">Folders and files on both servers, counted with the same excludes by <b>Check</b>. After a full sync, the folders it went over take its own count.</p>
       <div class="table-wrap" id="counts">–</div>
       <div id="counts-foot" class="small muted" style="margin-top:10px"></div>
     </div>
 
     <div class="card">
       <h2>Last comparison</h2>
-      <p class="lead"><b>Check</b> compares every file's name, size and date on both servers without changing anything. It also runs after every full sync.</p>
+      <p class="lead"><b>Check</b> compares every file's name, size and date on both servers without changing anything. A full sync does the same while it copies, so after one only the folders it did not go over are compared again.</p>
       <div id="compare">Not compared yet.</div>
     </div>
   </section>
@@ -689,7 +689,10 @@ function renderCounts(st) {
     <tr><th></th><th class="group" colspan="3">Main server</th><th class="group" colspan="3">Backup server</th><th></th><th></th></tr>
     <tr><th>Folder</th><th class="n">Folders</th><th class="n">Files</th><th class="n">Size</th><th class="n">Folders</th><th class="n">Files</th><th class="n">Size</th><th>Status</th><th></th></tr>
     ${rows.join("")}</table>`;
-  const f = [`Counted ${stamp(c.time)}` + (c.stale ? ", before the last clean-up: click Check to see the result" : "")];
+  // Folders a full sync just went over on both servers take its count, for both columns
+  const all = Object.keys(c.folders).length, fromSync = Object.values(c.folders).filter(v => v.from_sync).length;
+  const by = fromSync ? `, ${fromSync === all ? "" : `${num(fromSync)} of ${num(all)} folders `}by the full sync, which went over every file on both servers` : "";
+  const f = [`Counted ${stamp(c.time)}${by}` + (c.stale ? ", before the last clean-up: click Check to see the result" : "")];
   // One entry per storage (array, pools); with more than one, each says which it is
   const free = (label, disks) => {
     disks = (disks || []).filter(Boolean);
@@ -724,6 +727,11 @@ function renderCompare(st) {
   else if (c.differences === 0) html = `<span class="badge tone-good">Identical</span> No differences in ${num(c.folders.length)} folder(s).`;
   else html = `<span class="badge tone-warn">${num(c.differences)} difference(s)</span> A full sync fixes these.`;
   html += ` <span class="muted small">${stamp(c.time)}${c.stale ? ", before the last clean-up: click Check to see the result" : ""}</span>`;
+  const synced = Object.values(c.synced || {});
+  if (synced.length) {
+    const sum = key => synced.reduce((a, v) => a + (v[key] || 0), 0);
+    html += `<div class="small muted" style="margin-top:8px">${num(synced.length)} folder(s) made identical by the full sync, which compared every file on both servers: ${num(sum("copied"))} file(s) copied, ${num(sum("deleted"))} removed from the backup.</div>`;
+  }
   const extra = c.extra || {};
   const extraTotal = Object.values(extra).reduce((a, n) => a + n, 0);
   if (extraTotal && !c.stale) {

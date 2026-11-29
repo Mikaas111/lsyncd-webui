@@ -237,6 +237,84 @@ class CleanUpTest(unittest.TestCase):
         self.assertTrue(all({"total", "free", "where", "id"} <= set(d) for d in disks))
 
 
+class SyncStatsTest(unittest.TestCase):
+    def test_rsync_summary_is_read_in_any_locale_and_kept_out_of_the_log(self):
+        for sep in (",", "."):
+            jobs = server.Jobs()
+            jobs.info = {"folder": "Photos"}
+            jobs.progress = server.new_progress()
+            before = list(server.LOG)
+            for line in (f"Number of files: 1{sep}107 (reg: 1{sep}103, dir: 3, link: 1)",
+                         f"Number of created files: 1{sep}106 (reg: 1{sep}103, dir: 2, link: 1)",
+                         "Number of deleted files: 3 (reg: 2, dir: 1)",
+                         f"Number of regular files transferred: 1{sep}103",
+                         f"Total file size: 4{sep}007 bytes",
+                         f"Total transferred file size: 4{sep}003 bytes",
+                         "File list generation time: 0,001 seconds",
+                         f"sent 61{sep}667 bytes  received 21{sep}035 bytes  165{sep}404,00 bytes/sec",
+                         f"total size is 4{sep}007  speedup is 0,05"):
+                jobs._on_progress(line)
+            self.assertEqual(list(server.LOG), before)
+            # Without the folder itself, which rsync counts as one of its folders
+            self.assertEqual(jobs.progress["stats"], {"dirs": 2, "files": 1104, "bytes": 4007, "deleted": 3, "copied": 1103})
+
+
+class CheckFromSyncTest(unittest.TestCase):
+    """A full sync with real rsync, then the check after it, against a local folder instead of the backup."""
+
+    def setUp(self):
+        CleanUpTest.setUp(self)
+        os.symlink("html/index.html", os.path.join(self.main, "Site", "link"))
+        self.old_remote = server.ssh, server.REMOTE_COUNT
+        server.ssh = lambda command, timeout=60: subprocess.run(["sh", "-c", command], capture_output=True, text=True)
+        server.REMOTE_COUNT = os.path.join(APP_DIR, "count.py")
+
+    def tearDown(self):
+        CleanUpTest.tearDown(self)
+        server.ssh, server.REMOTE_COUNT = self.old_remote
+
+    def test_the_sync_count_is_what_counting_both_servers_finds(self):
+        ok, message = self.jobs._full(self.s, ["Site"])
+        self.assertTrue(ok, message)
+        synced = self.jobs.synced["Site"]
+        self.assertEqual(synced["deleted"], 3)  # old/, old/gone.txt and stray.txt; nginx/ is excluded
+        ok, message = self.jobs._check(self.s, [], self.jobs.synced)
+        self.assertTrue(ok, message)
+        self.assertEqual(message, "Identical: no differences found. Counts taken from the sync.")
+        state = server.load_state()
+        derived = state["counts"]["folders"]["Site"]
+        self.assertTrue(derived["from_sync"])
+        self.assertEqual(state["last_compare"]["synced"], {"Site": {"copied": synced["copied"], "deleted": 3}})
+        self.assertEqual(len(state["counts"]["disks_backup"]), 1)
+        # Counting both servers for real finds the same
+        ok, _ = self.jobs._count(self.s, ["Site"])
+        self.assertTrue(ok)
+        counted = server.load_state()["counts"]["folders"]["Site"]
+        for side in ("main", "backup"):
+            self.assertEqual({k: derived[side][k] for k in ("dirs", "files", "bytes")},
+                             {k: counted[side][k] for k in ("dirs", "files", "bytes")}, side)
+        self.assertEqual(counted["main"]["files"], 3)  # index.html, new.txt and the link
+
+    def test_a_backup_that_cannot_give_its_free_space_is_counted(self):
+        self.jobs._full(self.s, ["Site"])
+        old = server.remote_disks
+        server.remote_disks = lambda s, folders: (None, "python3: not found")
+        try:
+            ok, message = self.jobs._check(self.s, [], self.jobs.synced)
+        finally:
+            server.remote_disks = old
+        self.assertTrue(ok, message)
+        counted = server.load_state()["counts"]["folders"]["Site"]
+        self.assertNotIn("from_sync", counted)
+        self.assertEqual(counted["backup"]["files"], 3)
+
+    def test_without_mirrored_deletions_the_backup_is_compared_and_counted(self):
+        self.s["delete"] = False
+        ok, message = self.jobs._full(self.s, ["Site"])
+        self.assertTrue(ok, message)
+        self.assertEqual(self.jobs.synced, {})  # rsync did not look at what is only on the backup
+
+
 class StallTest(unittest.TestCase):
     def test_a_stalled_folder_is_tried_again(self):
         jobs = server.Jobs()
@@ -384,8 +462,8 @@ class CheckTest(unittest.TestCase):
         self.s, _ = server.validate({"host": "10.0.0.2", "folders": ["Documents", "Photos"]})
         calls = self.calls
         self.jobs._full = lambda s, folders, kind="full": (calls.append(f"{kind} {folders}") or (True, "Synced."))
-        self.jobs._compare = lambda s, folders: (calls.append(f"compare {folders}") or (True, "Identical: no differences found."))
-        self.jobs._count = lambda s, folders: (calls.append(f"count {folders}") or (True, "Counted both servers."))
+        self.jobs._compare = lambda s, folders, synced=None: (calls.append(f"compare {folders}") or (True, "Identical: no differences found."))
+        self.jobs._count = lambda s, folders, synced=None: (calls.append(f"count {folders}") or (True, "Both servers counted."))
         self.old = server.unison
         server.unison = self.FakeUnison(calls)
 
@@ -399,7 +477,7 @@ class CheckTest(unittest.TestCase):
         self.assertEqual(self.jobs.info["message"], "Identical: no differences found. Both servers counted.")
 
     def test_a_failed_count_fails_the_check_but_keeps_the_comparison(self):
-        self.jobs._count = lambda s, folders: (False, "The backup server did not answer.")
+        self.jobs._count = lambda s, folders, synced=None: (False, "The backup server did not answer.")
         self.jobs._run("check", self.s, ["Documents"])
         self.assertEqual(self.jobs.info["state"], "failed")
         self.assertIn("Identical", self.jobs.info["message"])
@@ -410,6 +488,17 @@ class CheckTest(unittest.TestCase):
         self.assertEqual(self.calls, ["pause", "full ['Documents']", "resume",
                                       "compare ['Documents', 'Photos']", "count ['Documents', 'Photos']"])
         self.assertEqual(self.jobs.info["message"], "Synced. Identical: no differences found. Both servers counted.")
+
+    def test_folders_the_sync_made_identical_are_not_checked_again(self):
+        def full(s, folders, kind="full"):
+            self.jobs.synced = {"Documents": {"dirs": 1, "files": 2, "bytes": 3, "copied": 1, "deleted": 0}}
+            return True, "Synced."
+
+        self.jobs._full = full
+        self.jobs._compare = lambda s, folders, synced=None: (self.calls.append(f"compare {folders} {sorted(synced)}") or (True, "Identical: no differences found."))
+        self.jobs._count = lambda s, folders, synced=None: (self.calls.append(f"count {folders} {sorted(synced)}") or (True, "Both servers counted."))
+        self.jobs._run("full", self.s, ["Documents"])
+        self.assertEqual(self.calls, ["pause", "resume", "compare ['Photos'] ['Documents']", "count ['Photos'] ['Documents']"])
 
     def test_no_check_after_a_failed_or_scheduled_sync(self):
         self.jobs._full = lambda s, folders, kind="full": (self.calls.append(kind) or (False, "Could not sync."))
