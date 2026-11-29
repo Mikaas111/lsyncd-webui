@@ -50,7 +50,7 @@ A built-in web interface provides an overview of transfers, synchronization stat
 The system consists of two Docker containers running on separate servers.
 
 ```text
-              MAIN SERVER                         BACKUP SERVER
+             MAIN SERVER                       BACKUP SERVER
      ┌──────────────────────────┐       ┌──────────────────────────┐
      │                          │       │                          │
      │      lsyncd-webui        │       │   lsyncd-webui-backup    │
