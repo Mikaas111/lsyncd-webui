@@ -6,11 +6,11 @@
 **It works great and you are free to use it, but use it AT YOUR OWN RISK!**<br>
 **I am NOT responsible for ANY lost data!!**<br>
 
-lsyncd-webui is one of the best ways to keep your main server and offsite backup server in sync. It is very fast, very stable, and very reliable.
-I made this because I was fed up with the currently available backup solutions. They are either schedule bound, don´t have the possibility to transfer both ways, or go out of sync after a while.
-lsyncd-webui fixes all these issues.
-It's live, very fast, has the possibility to do both one way mirrors and two way syncs per folder, and runs scheduled checks to see if it's still in sync.
-Every file you create, change, rename or delete on the main server shows up on the backup within seconds.
+lsyncd-webui is one of the best ways to keep your main server and offsite backup server in sync. It is very fast, very stable, and very reliable.<br>
+I made this because I was fed up with the currently available backup solutions. They are either schedule bound, don´t have the possibility to transfer both ways, or go out of sync after a while.<br>
+lsyncd-webui fixes all these issues.<br>
+It's live, very fast, has the possibility to do both one way mirrors and two way syncs per folder, and runs scheduled checks to see if it's still in sync.<br>
+Every file you create, change, rename or delete on the main server shows up on the backup within seconds.<br>
 
 I built this for Unraid, but it works on any machine with Docker.
 
