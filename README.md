@@ -53,14 +53,14 @@ The system consists of two Docker containers running on separate servers.
      │                          │       │                          │
      │      lsyncd-webui        │       │   lsyncd-webui-backup    │
      │                          │       │                          │
-     │  Web interface            │       │  SSH server              │
+     │  Web interface           │       │  SSH server              │
      │                          │       │  Rsync receiver          │
-     │  Lsyncd                   │       │                          │
-     │  Rsync                    │       │  Backup storage          │
-     │  Unison                   │       │                          │
+     │  Lsyncd                  │       │                          │
+     │  Rsync                   │       │  Backup storage          │
+     │  Unison                  │       │                          │
      │                          │       │                          │
-     │  Source folders           │       │  Destination folders     │
-     │  (read-only by default)   │       │                          │
+     │  Source folders          │       │  Destination folders     │
+     │  (read-only by default)  │       │                          │
      └────────────┬─────────────┘       └────────────┬─────────────┘
                   │                                   │
                   └────────── SSH / VPN ──────────────┘
