@@ -12,7 +12,7 @@ Built with Unraid in mind, but compatible with any Linux host running Docker.
 
 ---
 
-> **Disclaimer:** This project is largely AI-generated (vibecoded). Bugs and rough edges may exist. Use at your own risk and keep backups of important data. Contributions and feedback are welcome!
+> **Disclaimer:** This project is largely AI-generated (vibecoded). Though I check everything and also use this tool myself everyday, bugs and rough edges may exist. Use at your own risk and keep backups of important data. Never expose this container directly to the internet. Only route traffic trough a vpn or use it locally. Contributions and feedback are welcome!
 
 ## Overview
 
@@ -547,6 +547,8 @@ docker build -t lsyncd-webui .
 This project was almost entirely developed with AI (vibecoded). While efforts have been made to test and validate its functionality, bugs, unexpected behavior and rough edges may still exist.
 
 Use at your own risk, and always maintain independent backups of important data.
+
+Never expose this container directly to the internet. Only route traffic trough a vpn or use it locally.
 
 Pull requests, bug reports and suggestions are welcome!
 
