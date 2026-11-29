@@ -65,7 +65,7 @@ The system consists of two Docker containers running on separate servers.
      │  (read-only by default)  │       │                          │
      └────────────┬─────────────┘       └────────────┬─────────────┘
                   │                                  │
-                  └────────── SSH / VPN ─────────────┘
+                  └─────────────── SSH ──────────────┘
 ```
 
 ### Synchronization technologies
