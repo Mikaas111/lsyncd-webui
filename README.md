@@ -12,7 +12,8 @@ Built with Unraid in mind, but compatible with any Linux host running Docker.
 
 ---
 
-> **Disclaimer:** This project is largely vibecoded. Though I check everything thoroughly and also use this tool myself everyday, bugs and rough edges may exist. Use at your own risk and keep backups of important data. Never expose this container directly to the internet. Only route traffic trough a vpn or use it locally. Contributions and feedback are welcome!
+> **Disclaimer:** This project is largely vibecoded. Though I check everything thoroughly and also use this tool myself everyday, bugs and rough edges may exist. Use at your own risk and keep backups of important data. Never expose this container directly to the internet. Only route traffic trough a vpn or use it locally. Contributions and feedback are welcome!<br><br>
+All server names, addresses, usernames, URLs and filesystem paths shown in this README are illustrative placeholders. Replace them with values from your own environment before use.
 
 ## Overview
 
@@ -65,7 +66,7 @@ The system consists of two Docker containers running on separate servers.
      │  (read-only by default)  │       │                          │
      └────────────┬─────────────┘       └────────────┬─────────────┘
                   │                                  │
-                  └─────────────── SSH ──────────────┘
+                  └──────────── SSH / VPN ───────────┘
 ```
 
 ### Synchronization technologies
@@ -180,10 +181,10 @@ If the servers are located at different sites, establish a VPN connection betwee
 Test the connection from the main server:
 
 ```bash
-ping -c 3 BACKUP_SERVER_IP
+ping -c 3 BACKUP-SERVER.example
 ```
 
-Replace `BACKUP_SERVER_IP` with the IP address of your backup server.
+Replace `BACKUP-SERVER.example` with the IP address of your backup server.
 
 ### 2. Install the backup server
 
@@ -192,7 +193,7 @@ Replace `BACKUP_SERVER_IP` with the IP address of your backup server.
 Download the Docker template:
 
 ```bash
-wget -O /boot/config/plugins/dockerMan/templates-user/my-lsyncd-webui-backup.xml https://raw.githubusercontent.com/Mikaas111/lsyncd-webui/main/unraid/lsyncd-webui-backup.xml
+wget -O /example/unraid/templates/lsyncd-webui-backup.xml https://raw.githubusercontent.com/OWNER/REPOSITORY/main/unraid/lsyncd-webui-backup.xml
 ```
 
 Then:
@@ -204,8 +205,8 @@ Then:
 
 | Setting | Value |
 |---|---|
-| Backup folder | Your backup destination, e.g. `/mnt/user/backup` |
-| Config | `/mnt/user/appdata/lsyncd-webui-backup` |
+| Backup folder | Your backup destination, e.g. `/example/backup` |
+| Config | `/example/config/lsyncd-webui-backup` |
 | Main server key | Leave empty for now |
 | SSH port | `2222` |
 
@@ -224,7 +225,7 @@ docker compose -f backup-server.yml up -d
 Download the Docker template:
 
 ```bash
-wget -O /boot/config/plugins/dockerMan/templates-user/my-lsyncd-webui.xml https://raw.githubusercontent.com/Mikaas111/lsyncd-webui/main/unraid/lsyncd-webui-main.xml
+wget -O /example/unraid/templates/lsyncd-webui.xml https://raw.githubusercontent.com/OWNER/REPOSITORY/main/unraid/lsyncd-webui-main.xml
 ```
 
 Then:
@@ -236,13 +237,13 @@ Then:
 
 | Setting | Value |
 |---|---|
-| Storage (read-only) | `/mnt` |
-| Storage (read-write) | `/mnt` (two-way folders only) |
-| Config | `/mnt/user/appdata/lsyncd-webui` |
+| Storage (read-only) | `/example/storage` |
+| Storage (read-write) | `/example/storage` (two-way folders only) |
+| Config | `/example/config/lsyncd-webui` |
 | Web UI port | `8484` |
 | Web UI password | Optional, recommended |
 
-The `/mnt` mapping allows the container to access Unraid shares and pool shortcuts such as `appdata`.
+The storage mapping should point to the directories you want the container to access. `/example/storage` is illustrative only; replace it with the appropriate host path in your environment.
 
 The read-write mapping is only required for two-way synchronization.
 
@@ -255,7 +256,7 @@ Use `compose/main-server.yml` and adjust the paths and settings for your environ
 Open the following URL in your browser:
 
 ```text
-http://MAIN-SERVER-IP:8484
+http://MAIN-SERVER.example:8484
 ```
 
 On Unraid, you can also open the interface directly through the container's WebUI button.
@@ -268,7 +269,7 @@ On Unraid, you can also open the interface directly through the container's WebU
 4. Paste the key into the **Main server key** field.
 5. Apply the changes.
 6. Return to the main server's web interface.
-7. Enter the backup server's address, SSH port (`2222`), user (`root`) and destination folder (`/backup`).
+7. Enter the backup server's address, SSH port (`2222`), user (`EXAMPLE_USER`) and destination folder (`/example/backup`).
 8. Click **Save**, then **Test connection**.
 
 Once the connection is established, the main server is authorized to synchronize data to the backup server.
@@ -322,8 +323,8 @@ cache/
 Full paths can be used to exclude specific locations:
 
 ```text
-/mnt/user/Mika/5) Servers/*/nginx/
-/backup/Mika/temporary/
+/example/source/*/nginx/
+/example/backup/temporary/
 ```
 
 Exclusions are respected by synchronization and cleanup operations.
@@ -420,13 +421,13 @@ Temporarily increase it:
 sysctl -w fs.inotify.max_user_watches=1048576
 ```
 
-To make the change permanent on Linux, create a file under `/etc/sysctl.d/`, for example:
+Example only: a persistent Linux sysctl configuration is normally stored in a system configuration directory. The following illustrates the file contents and location; replace the example location with the appropriate path for your distribution:
 
 ```bash
-echo "fs.inotify.max_user_watches=1048576" | sudo tee /etc/sysctl.d/99-lsyncd-webui.conf
+echo "fs.inotify.max_user_watches=1048576" | sudo tee /example/system-config/example-lsyncd-webui.conf
 ```
 
-Apply the configuration:
+Apply the configuration using the appropriate system command for your distribution:
 
 ```bash
 sudo sysctl --system
@@ -463,7 +464,7 @@ docker compose pull
 docker compose up -d
 ```
 
-Configuration, keys and synchronization state are stored in the mounted `/config` directory and persist across updates.
+Configuration, keys and synchronization state are stored in the mounted configuration directory (shown as `/example/config` in examples) and persist across updates.
 
 ---
 
@@ -475,7 +476,7 @@ Configuration, keys and synchronization state are stored in the mounted `/config
 - Only folders explicitly configured for two-way synchronization require write access on the main server.
 - SSH host keys are verified after the initial connection.
 - Transfers are encrypted using SSH unless encryption is explicitly disabled.
-- The web interface does not have authentication by default. Set `WEBUI_PASSWORD` before exposing it to other users or networks.
+- The web interface does not have authentication by default. Set `WEBUI_PASSWORD` before allowing access from other users or networks.
 - **Do not expose the web interface directly to the internet.** Use a VPN or another secure access method.
 
 ---
@@ -493,8 +494,8 @@ Configuration, keys and synchronization state are stored in the mounted `/config
 | Watch limit reached | Increase `fs.inotify.max_user_watches` on the main server. |
 | Synchronization is slower than expected | Run the speed test to identify the network, CPU or storage bottleneck. |
 | Encryption: None cannot be saved | Update the backup container and ensure port `2223` is accessible. |
-| Two-way synchronization cannot write to folders | Add the `/mnt-rw` mount to the main container. |
-| Unraid share contents are missing | Map `/mnt` to `/mnt` in the main container to allow access to pool shortcuts. |
+| Two-way synchronization cannot write to folders | Add the `/example/source-rw` mount to the main container. |
+| Unraid share contents are missing | Configure the appropriate host-to-container storage mapping in the main container so the required shares are accessible. |
 | Conflict file appears | Unison detected conflicting changes. Review the conflict copy before deleting it. |
 
 ---
@@ -510,8 +511,8 @@ Configuration, keys and synchronization state are stored in the mounted `/config
 | `PLAIN_PORT` | Backup | `2223` | Port for transfers without SSH encryption. Set to `0` to disable. |
 | `AUTHORIZED_KEY` | Backup | Empty | Public key of the main server. |
 | `TZ` | Both | `UTC` | Time zone used for scheduled synchronization. |
-| `DATA_DIR` | Main | `/mnt/user` on Unraid, otherwise `/data` | Source directory. Only needed for unusual configurations. |
-| `DATA_RW_DIR` | Main | `/mnt-rw/user` on Unraid, otherwise `/data-rw` | Read-write source directory for two-way synchronization. Only needed for unusual configurations. |
+| `DATA_DIR` | Main | `/example/source` on Unraid, otherwise `/example/source` | Source directory. Only needed for unusual configurations. |
+| `DATA_RW_DIR` | Main | `/example/source-rw` on Unraid, otherwise `/example/source-rw` | Read-write source directory for two-way synchronization. Only needed for unusual configurations. |
 
 ---
 
