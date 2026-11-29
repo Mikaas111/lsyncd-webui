@@ -337,7 +337,7 @@ details summary:hover { color: var(--text); }
           <label class="check"><input type="checkbox" name="compress"><span>Compress during transfer<small>Saves bandwidth, costs CPU on both servers.</small></span></label>
           <label class="check"><input type="checkbox" name="whole_file"><span>Send changed files whole<small>Less work for a slow backup server: it does not read the old version of a file to work out what changed. A big file that changes a little uses more bandwidth.</small></span></label>
           <label class="field"><span>Bandwidth limit (KB/s)</span><input type="number" name="bwlimit" min="0"><small>0 means no limit.</small></label>
-          <label class="field"><span>Transfers at once</span><input type="number" name="parallel" min="1" max="16"><small>How many transfers the backup server receives at the same time, for live sync and two-way folders. More is faster with many small files, if the backup's disks keep up. 1 for a slow backup server, 4 by default.</small></label>
+          <label class="field"><span>Two-way: files at once</span><input type="number" name="parallel" min="1" max="16"><small>How many files Unison copies at the same time for two-way folders. More is faster with many small files, if the backup's disks keep up. 1 for a slow backup server, 4 by default. Live sync always sends one batch at a time: lsyncd requires that for syncing over SSH.</small></label>
           <label class="field"><span>Nightly full sync</span><input type="time" name="nightly"><small>Compares everything once a day and fixes what live sync missed. Leave empty to turn off.</small></label>
         </div>
       </div>

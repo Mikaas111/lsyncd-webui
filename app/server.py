@@ -266,7 +266,7 @@ def validate(raw, check_folders=True):
     s["delete"] = bool(raw.get("delete", True))
     s["compress"] = bool(raw.get("compress", False))
     s["whole_file"] = bool(raw.get("whole_file", True))
-    s["parallel"] = int_in(raw.get("parallel"), 1, 16, s["parallel"], "Transfers at once", errors)
+    s["parallel"] = int_in(raw.get("parallel"), 1, 16, s["parallel"], "Two-way: files at once", errors)
 
     nightly = str(raw.get("nightly", s["nightly"]) or "").strip()
     if nightly and not TIME_RE.match(nightly):
@@ -620,8 +620,9 @@ def build_lsyncd_conf(s, folders):
         "settings {",
         f"    statusFile = {lua(STATUS_FILE)},",
         "    statusInterval = 5,",
-        # Transfers at the same time across all folders (Settings): a slow backup does best with few
-        f"    maxProcesses = {s['parallel']},",
+        # One transfer at a time across all folders. default.rsyncssh refuses anything else: it moves
+        # and deletes over SSH in order. (Two-way: files at once in Settings is for Unison only.)
+        "    maxProcesses = 1,",
         "}",
         "",
     ]

@@ -96,7 +96,7 @@ class LsyncdConfigTest(unittest.TestCase):
         self.assertIn('targetdir = "/backup/has \\"quote\\"/"', conf)
         self.assertIn('"odd\\"name"', conf)
         self.assertIn('_extra = { "--out-format=@lsw@0 %i %l %b %n", "--timeout=600", "--whole-file", "--bwlimit=500" }', conf)
-        self.assertIn("maxProcesses = 4,", conf)  # transfers at once, from Settings
+        self.assertIn("maxProcesses = 1,", conf)  # default.rsyncssh refuses anything else
         self.assertIn('"--out-format=@lsw@1 %i %l %b %n"', conf)
         self.assertIn("delete = true", conf)
         self.assertIn("init = false", conf)
@@ -431,11 +431,11 @@ class BackupLoadTest(unittest.TestCase):
 
 
 class ParallelTest(unittest.TestCase):
-    def test_transfers_at_once_is_a_setting_for_lsyncd_and_unison(self):
+    def test_files_at_once_is_for_unison_and_lsyncd_stays_at_one(self):
         s, errors = server.validate({"host": "10.0.0.2", "folders": ["Photos", "Documents"],
                                      "twoway": ["Photos"], "parallel": 2})
         self.assertEqual(errors, [])
-        self.assertIn("maxProcesses = 2,", server.build_lsyncd_conf(s, ["Documents"]))
+        self.assertIn("maxProcesses = 1,", server.build_lsyncd_conf(s, ["Documents"]))
         cmd = server.build_unison_cmd(s, ["Photos"])
         self.assertEqual(cmd[cmd.index("-maxthreads") + 1], "2")
         for wrong in (0, 17, "many"):
