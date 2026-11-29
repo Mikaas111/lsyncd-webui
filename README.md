@@ -2,7 +2,7 @@
 
 **A live backup and synchronization system with a web interface.**
 
-Keep two servers in sync without relying on manual backups or fixed backup schedules. `lsyncd-webui` continuously mirrors your files, lets you choose how individual folders are synchronized, and provides a web interface to monitor, verify and manage your backups.
+Keep two servers in sync without relying on manual backups or fixed backup schedules. lsyncd-webui continuously mirrors your files, lets you choose how individual folders are synchronized, and provides a web interface to monitor, verify and manage your backups.
 
 Built with Unraid in mind, but compatible with any Linux host running Docker.
 
@@ -16,7 +16,7 @@ Built with Unraid in mind, but compatible with any Linux host running Docker.
 
 ## Overview
 
-`lsyncd-webui` is a Docker-based backup and synchronization solution designed to keep a main server and a remote backup server in sync.
+lsyncd-webui is a Docker-based backup and synchronization solution designed to keep a main server and a remote backup server in sync.
 
 It combines three synchronization technologies:
 
